@@ -287,6 +287,28 @@ fn synthetic_input_waits_for_font_warm_up() {
     assert!(reply.try_recv().is_ok(), "answered once the fonts are warm");
 }
 
+#[test]
+fn hosted_focus_restores_the_active_document_canvas() {
+    let mut a = app();
+    a.services.host_document = Some(Box::new(|_| Ok(())));
+    let mut h = harness(a);
+    let doc = h.state().session.document_id();
+    let ctx = h.ctx.clone();
+    ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+
+    let invalid = send(&mut h, "ui.focus", json!({"doc": null}));
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    assert!(!h.state().canvas.focused(&ctx));
+    let focused = send(&mut h, "ui.focus", json!({"doc": doc}));
+    assert_eq!(focused["ok"], true, "{focused}");
+    frames(&mut h, 2);
+    assert!(h.state().canvas.focused(&ctx));
+}
+
 /// #2420: control text reaches the document once, as one undo step, and foregrounding never replays it.
 #[test]
 fn control_keyboard_reaches_the_background_document_once() {

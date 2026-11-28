@@ -362,6 +362,21 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) 
     {
         return err("This document window is paused while the host ends the session.");
     }
+    // Window and document focus are WordCraft operations. A node id or label
+    // still goes through the shared accessibility input handler.
+    if req.method == "ui.focus"
+        && let Some(params) = p.as_object()
+        && (params.is_empty() || (app.services.host_document.is_some() && params.len() == 1 && params.contains_key("doc")))
+    {
+        if let Some(doc) = params.get("doc")
+            && (!app.has_document() || doc.as_u64() != Some(app.session.document_id()))
+        {
+            return err("The document to focus is not the active document.");
+        }
+        WindowHost::of(ctx).act(app.active_viewport(), WindowAction::Focus);
+        app.canvas.focus_page(ctx);
+        return ok(json!({}));
+    }
     if DOC_METHODS.contains(&req.method.as_str()) {
         match addressed(app, p) {
             Ok(Some(doc)) => return handle_in(app, doc, &req.method, p),
@@ -439,11 +454,6 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) 
             }
         }
         "ui.resize" => resize(app, ctx, p),
-        "ui.focus" => {
-            WindowHost::of(ctx).act(app.active_viewport(), WindowAction::Focus);
-            app.canvas.focus_page(ctx);
-            ok(json!({}))
-        }
         // The root's close goes through the close guard, as the OS button's does.
         "ui.closeWindow" => ok(json!({"requested": WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close)})),
         "ui.clipboard" => clipboard(ctx, p),

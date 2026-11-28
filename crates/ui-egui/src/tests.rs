@@ -2784,7 +2784,7 @@ impl WebSaves {
     }
 
     fn confirm_path(&self, id: PickId, path: &str) {
-        assert!(self.0.answer_to(id, Picked::Paths(vec![path.into()])), "save {id:?} was open");
+        assert!(self.0.answer_to(id, Picked::Saved { path: path.into(), file_type: None }), "save {id:?} was open");
     }
 
     /// Ends save `id`.
