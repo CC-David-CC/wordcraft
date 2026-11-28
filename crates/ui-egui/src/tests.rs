@@ -579,7 +579,7 @@ fn script_pick(files: &ScriptedFiles, picked: Option<String>) {
     });
 }
 
-/// The maintained app keeps community navigation in About, including when old
+/// WebOS keeps community navigation in About, including when old
 /// preferences still contain the former title-bar toggle.
 #[test]
 fn community_navigation_is_confined_to_about() {
@@ -587,6 +587,7 @@ fn community_navigation_is_confined_to_about() {
         let mut a = app();
         a.ui.show_discord = old_setting;
         a.ui.backstage = true;
+        a.services.host_document = Some(Box::new(|_| Ok(())));
         let mut h = harness(a);
         h.run_steps(4);
         assert!(h.query_by_label("Discord community").is_none());
@@ -597,10 +598,12 @@ fn community_navigation_is_confined_to_about() {
     }
 }
 
-/// The Help ribbon and title bar do not expose community navigation.
+/// The WebOS Help ribbon and title bar omit their community shortcuts.
 #[test]
 fn help_ribbon_and_title_bar_have_no_discord_control() {
     let mut a = app();
+    a.ui.show_discord = true;
+    a.services.host_document = Some(Box::new(|_| Ok(())));
     a.run("ui.backstage", json!({"value": false})).unwrap();
     a.run("ui.tab", json!({"tab": "Help"})).unwrap();
     let mut h = harness(a);

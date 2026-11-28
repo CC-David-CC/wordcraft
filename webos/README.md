@@ -86,13 +86,13 @@ hosted profiles never fall back to unscoped stores. Existing unscoped data is
 retained without guessing ownership. These namespaces prevent accidental
 cross-account reuse; same-origin trusted code can still access origin storage.
 
-The maintained UI removes Discord controls from File, the title bar and Help
-ribbon, retaining the link in About. This is a requested fork customization,
-independent of the platform integration contract.
+The WebOS document host keeps the community link in About and omits the shortcuts
+in File, the title bar and the Help ribbon. Standalone WordCraft retains its
+upstream community controls.
 
 ## Real save completion
 
-The native `Services::host_save` hook now receives `HostSaveContext` with the exact document/revision/operation captured beside serialization. The browser emits the base host message `wordcraft:save` with `id`, plus explicit `documentId`, `revision` and `operation`. A document-window host answers `wordcraft:save-result {id,path}` only after durable storage confirmation, returning the canonical source path. Exports and legacy hosts retain the compatible `wordcraft:saved {id}` acknowledgement. The explicit same-origin `wordcraft:save-failed {id,error}` extension ends a failed or uncertain save; silence times out without declaring success. The base bridge's origin/source checks remain in force. These are real engine/interface changes; a JS wrapper does not mark the document saved on posting bytes.
+The native `Services::host_save` hook receives `HostSaveContext` with the exact document, revision and operation captured beside serialization. With `documentHost=1`, the browser emits `wordcraft:save` with `id`, `documentId`, `revision` and `operation`. A document-window host answers `wordcraft:save-result {id,path}` after durable storage confirmation and returns the canonical source path. Hosted exports use `wordcraft:saved {id}`. The same-origin `wordcraft:save-failed {id,error}` extension ends a failed or uncertain save. Silence leaves the document unsaved when the confirmation timer expires. The base bridge checks the origin and source. Generic parent and page embeddings keep the upstream delivery contract and settle after posting the bytes.
 
 Pending saves keep dirty inspection and host notifications unsaved. Save As adopts its source name after successful acknowledgement; failure retains its original identity, and out-of-order replies cannot replace a later confirmed path. Copies/exports keep the source identity. Existing picker and synchronous embedding behavior remain separate paths with retained tests in the same engine.
 

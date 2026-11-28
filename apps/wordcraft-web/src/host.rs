@@ -13,9 +13,11 @@
 //!   File › Open or dropped on the window; a file over [`MAX_OPEN_BYTES`] is refused before it is
 //!   copied.
 //! - `wordcraft:save` (to the host): `{ name, saveAs, bytes }` for every file WordCraft would
-//!   otherwise download, with an `id`. The host sends `wordcraft:saved {id}` only after durable
-//!   success, or `wordcraft:save-failed {id,error}` for refusal/uncertainty. Silence times out
-//!   without marking the document saved. `saveAs` says whether
+//!   otherwise download. Hosts using `documentHost=1` also receive an `id`. They send
+//!   `wordcraft:save-result {id,path}` for a durable document save, `wordcraft:saved {id}` for
+//!   export success, or `wordcraft:save-failed {id,error}` for refusal or uncertainty. Silence
+//!   times out and keeps the document unsaved. The original embedding contract delivers bytes
+//!   without an acknowledgement. `saveAs` says whether
 //!   the file becomes the document's file:
 //!   - Save: `false`. It writes the opened file under its own name and format, as the desktop
 //!     app does. A name the parent never sent (an untitled document, an imported .doc saved as
