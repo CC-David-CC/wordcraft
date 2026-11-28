@@ -85,8 +85,7 @@ impl Bridge {
             self.listen_results(ctx.clone(), files.clone());
         }
         let bridge = self.clone();
-        services.host_save =
-            Some(Box::new(move |name, bytes, save_as, context| bridge.post_save(name, bytes, save_as, context, document_host, &files, &ctx)));
+        services.host_save = Some(Box::new(move |_, bytes, save_as, context| bridge.post_save(bytes, save_as, context, document_host, &files, &ctx)));
         // The crate does not repeat a state it already reported.
         let host = self.host.clone();
         services.on_dirty = Some(Box::new(move |dirty: bool| host.post_dirty(dirty)));
@@ -152,7 +151,6 @@ impl Bridge {
 
     fn post_save(
         &self,
-        path: &str,
         bytes: &[u8],
         save_as: bool,
         context: &HostSaveContext,
@@ -160,6 +158,7 @@ impl Bridge {
         files: &Arc<HostedFiles>,
         ctx: &egui::Context,
     ) -> Result<PickId, String> {
+        let path = context.path.as_str();
         let name = Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path);
         if !document_host {
             // Legacy parent and page hosts own delivery and do not require an acknowledgement.
