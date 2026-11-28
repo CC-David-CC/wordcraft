@@ -61,7 +61,7 @@ impl WordApp {
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("Clipboard access is unavailable. Use Ctrl+V or Command+V to paste.".into()),
         };
-        let pending = self.pending_browser_paste.take().unwrap();
+        let Some(pending) = self.pending_browser_paste.take() else { return };
         if self.session.document_id() != pending.document
             || self.session.rev() != pending.revision
             || self.session.sel != pending.selection
