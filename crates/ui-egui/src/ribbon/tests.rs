@@ -1373,3 +1373,15 @@ fn symbol_tip_names_known_characters_and_falls_back_to_the_code_point() {
     assert!(unnamed.contains("2602") && unnamed.contains("Miscellaneous Symbols"), "unnamed character: {unnamed}");
     assert_eq!(symbol_tip("", ""), "");
 }
+
+#[test]
+fn design_font_choices_only_offer_available_heading_and_body_fonts() {
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+    let choices = super::design::font_choices(&mut app);
+    let db = wordcraft_fonts::FontDb::global();
+    assert!(choices.iter().any(|(_, heading, body)| heading == "Source Sans 3" && body == "Source Sans 3"));
+    for (label, heading, body) in choices {
+        assert!(db.has_family(&heading), "{label} heading is unavailable: {heading}");
+        assert!(db.has_family(&body), "{label} body is unavailable: {body}");
+    }
+}

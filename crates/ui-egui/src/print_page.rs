@@ -221,7 +221,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     let total = lay.pages.len();
     app.print.settings.preview = app.print.settings.preview.min(total.saturating_sub(1));
     let chooses = app.services.print.as_ref().is_some_and(|spool| spool.chooses_printer());
-    let can_print = app.services.print.is_some();
+    let can_print = app.services.print.is_some() || app.services.print_async.is_some();
     Stack::new().fill().show(ui, |ui, cx| {
         // Opened afresh, the page doesn't repeat how the last job went when this window already said
         // it (its status bar, or this page): `printing.message` itself stays, as `ui.printSettings`
@@ -253,7 +253,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             // Shown here, so the next opening needn't repeat it.
             app.print.said = result(&message).then_some(generation);
         }
-        let ready = !chooses || app.printing.ready();
+        let ready = !app.printing.busy() && (!chooses || app.printing.ready());
         // The row takes the page, so the preview beside the settings column fills the room left (production: the
         // preview takes the page's height beside a 380 pt column).
         Row::new().fill().gap(Gap::Section).show(ui, |ui, _| {
@@ -277,8 +277,8 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
 /// routes the key here while nothing has focus; a focused control takes Enter itself.
 pub(crate) fn print_requested(app: &mut WordApp, _ctx: &egui::Context) {
     let chooses = app.services.print.as_ref().is_some_and(|spool| spool.chooses_printer());
-    let can_print = app.services.print.is_some();
-    if can_print && (!chooses || app.printing.ready()) {
+    let can_print = app.services.print.is_some() || app.services.print_async.is_some();
+    if can_print && !app.printing.busy() && (!chooses || app.printing.ready()) {
         let params = app.print.settings.params();
         let _ = app.run("ui.print", params);
     }
@@ -297,9 +297,6 @@ fn settings(app: &mut WordApp, ui: &mut Ui, lay: &Arc<DocLayout>, hide_message: 
         if let Some(discover) = app.services.print.as_ref().map(|spool| spool.discoverer()) {
             app.printing.run(ui, &discover);
         }
-        if let Some(message) = app.printing.message.as_ref().filter(|_| !hide_message) {
-            Text::new(crate::printing::feedback(message, |label| crate::i18n::t(label).to_owned())).show(ui);
-        }
         // A job can wait long on a sleeping printer's driver; Cancel frees the page.
         if app.printing.busy() && clicked(&Button::new(tl!("Cancel printing")).id_salt("cancel").show(ui)) {
             let _ = app.run("ui.printCancel", json!({}));
@@ -309,6 +306,9 @@ fn settings(app: &mut WordApp, ui: &mut Ui, lay: &Arc<DocLayout>, hide_message: 
         Text::new(tl!("Send the document straight to the system print dialog, or save a copy in another format below.")).show(ui);
     } else {
         Text::new(tl!("Save a copy in another format. Printing goes through a PDF you can print from any viewer.")).show(ui);
+    }
+    if let Some(message) = app.printing.message.as_ref().filter(|_| !hide_message) {
+        Text::new(crate::printing::app_feedback(app, message)).show(ui);
     }
     if clicked(&Button::new(tl!("Save these pages as PDF…")).id_salt("save-pdf").sizing(Sizing::FillWidth).show(ui)) {
         app.print_pdf_dialog();
@@ -467,6 +467,79 @@ mod tests {
     use super::*;
     use crate::Services;
     use wordcraft_engine::Session;
+
+    /// Every visible export button must produce parseable output, including the
+    /// two XML writers sharing an extension. This is a small-document smoke
+    /// test, not a claim of arbitrary-document formatting fidelity.
+    #[test]
+    fn export_buttons_write_usable_files() {
+        use craft::host::ScriptedFiles;
+        use egui_kittest::kittest::Queryable;
+        use std::sync::Arc;
+        for (label, ext, roundtrip) in [
+            ("PDF document (*.pdf)", "pdf", false),
+            ("Word document (*.docx)", "docx", true),
+            ("Word XML Document (*.xml)", "xml", true),
+            ("Word 2003 XML Document (*.xml)", "wordml2003", true),
+            ("OpenDocument Text (*.odt)", "odt", true),
+            ("OpenDocument Text Template (*.ott)", "ott", true),
+            ("Flat OpenDocument Text (*.fodt)", "fodt", true),
+            ("Rich Text Format (*.rtf)", "rtf", true),
+            ("Web page (*.html)", "html", true),
+            ("Markdown (*.md)", "md", true),
+            ("LaTeX (*.tex)", "tex", false),
+            ("Plain text (*.txt)", "txt", true),
+            ("Page image (*.png)", "png", false),
+        ] {
+            let files = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+            let host = craft::host::Host::builder(crate::APP).files(files.clone()).build();
+            let mut session = Session::new(wordcraft_doc::Document::from_text("Synthetic export heading\nSynthetic export paragraph"));
+            session.path = Some("Source.docx".into());
+            session.run("select.text", &json!({"text": "Synthetic export heading"})).unwrap();
+            session.run("format.bold", &json!({})).unwrap();
+            let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 1200.0)).build_ui_state(
+                |ui, app: &mut WordApp| {
+                    let ctx = ui.ctx().clone();
+                    crate::test_harness::driver_logic(&ctx, app);
+                    export_formats(app, ui);
+                },
+                WordApp::new(session, Services::default()).with_host(Arc::new(host)),
+            );
+            h.run_steps(4);
+            h.get_by_label(label).click();
+            h.run_steps(4);
+            assert_eq!(h.state().session.path.as_deref(), Some(std::path::Path::new("Source.docx")), "{label}: export preserves the open document");
+            assert!(h.state().session.dirty, "{label}: export preserves pending edits");
+            let requests = files.requests();
+            assert_eq!(requests.len(), 1, "{label}: exactly one picker request: {requests:?}");
+            let name = requests[0].file_name.as_deref().expect("suggested export name");
+            let bytes = files.file(std::path::Path::new(name)).expect("recorded export contents");
+            let bytes = bytes.as_slice();
+            assert!(!bytes.is_empty(), "{label}: nonempty output");
+            if roundtrip {
+                let document = wordcraft_engine::io::open_bytes(name, bytes).unwrap_or_else(|e| panic!("{label}: {e}"));
+                let text = document.plain_text(wordcraft_doc::StoryRef::Body);
+                assert!(text.contains("Synthetic export heading"), "{label}: heading survives reopening");
+                assert!(text.contains("Synthetic export paragraph"), "{label}: paragraph survives reopening");
+            } else if ext == "pdf" {
+                assert!(bytes.starts_with(b"%PDF-"));
+            } else if ext == "png" {
+                assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            } else {
+                assert_eq!(ext, "tex");
+                assert!(String::from_utf8_lossy(bytes).contains("Synthetic export paragraph"));
+            }
+            if ext == "xml" || ext == "wordml2003" {
+                let xml = String::from_utf8_lossy(bytes);
+                let namespace = if ext == "xml" {
+                    "http://schemas.microsoft.com/office/2006/xmlPackage"
+                } else {
+                    "http://schemas.microsoft.com/office/word/2003/wordml"
+                };
+                assert!(xml.contains(namespace), "{label}: the chosen XML dialect");
+            }
+        }
+    }
 
     /// Print Markup changes layout and pixels without changing the document revision.
     #[test]

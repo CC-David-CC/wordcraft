@@ -99,6 +99,7 @@ impl WordApp {
             services,
             host: std::sync::Arc::new(craft::host::Host::builder(super::APP).i18n(i18n::catalogs()).lang(craft::i18n::Lang::EN).build()),
             settings: None,
+            host_author: None,
             settings_notices: Default::default(),
             command_catalog: None,
             command_catalog_mac: cfg!(target_os = "macos"),
@@ -109,6 +110,8 @@ impl WordApp {
             keytip_cache: None,
             fonts_frames: 0,
             clipboard_published: false,
+            #[cfg(target_arch = "wasm32")]
+            pending_browser_paste: None,
             printing: Default::default(),
             print_feedback_seen: None,
             print_gen: 0,
@@ -132,6 +135,8 @@ impl WordApp {
             read_aloud_error: None,
             autosave_path: None,
             saves_in_flight: Vec::new(),
+            confirmed_host_paths: Default::default(),
+            host_pause: None,
             fallback_chooser: false,
             font_generation: wordcraft_fonts::FontDb::global().generation(),
             recovery_seen: false,
@@ -282,13 +287,16 @@ impl WordApp {
     /// does, so tests, `ui_shot` and windows opened for a document start in the editor. Returns
     /// whether the Start screen shows.
     pub fn start_screen(&mut self) -> bool {
-        if self.ui.start_screen {
+        // An external document host supplies the initial document. Its startup
+        // placeholder must go away even when standalone Start is disabled.
+        let show = self.ui.start_screen || self.services.host_document.is_some();
+        if show {
             self.ui.backstage = true;
             self.ui.backstage_page = "home".into();
             self.no_document = Some(self.session.document_id());
             self.session.release_untitled_name();
         }
-        self.ui.start_screen
+        show
     }
 
     /// Whether a document is open: false from a Start screen launch until the user creates or
@@ -317,6 +325,11 @@ impl WordApp {
 
     /// Per-frame logic before layout: background work, the control channel, file results.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        if self.host_pause.is_some() {
+            // Keep processing the control queue so the matching host lease can
+            // resume. User input cannot mutate the document during quiescence.
+            ctx.input_mut(|input| input.events.clear());
+        }
         let lang = i18n::Lang::from_pref(&self.ui.language);
         if self.ctx.is_none() {
             theme::set_dark_text_curve(ctx);

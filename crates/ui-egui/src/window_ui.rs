@@ -142,6 +142,7 @@ impl WordApp {
             services: _,
             host: _,
             settings: _,
+            host_author: _,
             settings_notices: _,
             command_catalog: _,
             command_catalog_mac: _,
@@ -177,11 +178,15 @@ impl WordApp {
             ctx: _,
             read_aloud_error: _,
             saves_in_flight: _,
+            confirmed_host_paths: _,
+            host_pause: _,
             recovery_seen: _,
             no_document: _,
             windows: _,
             print_document: _,
             clipboard_published: _,
+            #[cfg(target_arch = "wasm32")]
+                pending_browser_paste: _,
             // Per document: the shown document's, swapped with `parked` on a document switch.
             autosave_path: _,
             parked: _,

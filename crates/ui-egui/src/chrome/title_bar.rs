@@ -31,6 +31,30 @@ use crate::WordApp;
 
 /// Fills the shell's title slot: the title bar, and what its title and Close report.
 pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
+    if super::compact(ui) && app.has_document() {
+        ui.horizontal_wrapped(|ui| {
+            Button::command(CommandRef::new("ui.backstage")).label(tl!("File").to_string()).show(ui);
+            Button::command(CommandRef::new("file.save")).label(tl!("Save").to_string()).show(ui);
+            let more = Button::new(tl!("Tools").to_string()).show(ui);
+            Menu::new(tl!("Tools").to_string()).opened_by(&more.response, Trigger::Click).show(ui, |ui, _| {
+                for (id, label) in [
+                    ("edit.undo", tl!("Undo")),
+                    ("edit.redo", tl!("Redo")),
+                    ("format.bold", tl!("Bold")),
+                    ("format.italic", tl!("Italic")),
+                    ("format.underline", tl!("Underline")),
+                    ("edit.find", tl!("Find")),
+                ] {
+                    MenuItem::command(CommandRef::new(id)).label(label.to_string()).show(ui);
+                }
+                let label = if app.chrome.compact_paper { tl!("Wrap text to window") } else { tl!("Show print layout") };
+                if MenuItem::new(label.to_string()).show(ui).ran {
+                    app.chrome.compact_paper = !app.chrome.compact_paper;
+                }
+            });
+        });
+        return;
+    }
     let title = if app.has_document() {
         let state = if app.session.dirty {
             tl!("Edited")
@@ -257,8 +281,9 @@ const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wo
 /// window they give way by `step` (#5886, as the old bar's fit): at 1 the Discord button drops its label, at 2 the
 /// search shows its magnifier alone as well.
 fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
-    let mut rects = vec![super::search::show(app, ui, step >= 2)];
-    if app.ui.show_discord {
+    let hosted = app.services.host_document.is_some();
+    let mut rects = vec![super::search::show(app, ui, step >= if hosted { 1 } else { 2 })];
+    if app.ui.show_discord && !hosted {
         let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
         let clicked = if step >= 1 {
             let out = IconButton::new(IconId::new("discordPill"))

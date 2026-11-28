@@ -299,6 +299,22 @@ fn the_community_button_off_hides_the_backstage_discord_link_too() {
     }
 }
 
+/// WebOS keeps the community link on About and omits the title bar and File menu shortcuts.
+#[test]
+fn community_shortcuts_stay_hidden_in_the_webos_window() {
+    for show in [true, false] {
+        let mut a = app();
+        a.ui.show_discord = show;
+        a.services.host_document = Some(Box::new(|_| Ok(())));
+        let mut h = harness(a);
+        h.run_steps(2);
+        assert!(h.query_by_label(DISCORD_TITLE_NAME).is_none(), "show {show}: the title bar omits the shortcut");
+        h.state_mut().run("ui.backstage", json!({"value": true})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label(DISCORD_LINK_NAME).is_none(), "show {show}: the File menu omits the shortcut");
+    }
+}
+
 /// #766: started with nothing to open, the app shows File › Home (the Start screen) as Word
 /// does. #1129: no document is open behind it, so Esc (or Back) shows an empty window, with
 /// no page, the ribbon greyed out but for Help, and nothing to save on close. With the setting

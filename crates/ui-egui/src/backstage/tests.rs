@@ -566,6 +566,46 @@ fn save_as_saves_in_wordcraft_when_the_system_dialog_never_shows() {
     assert!(back.plain_text(wordcraft_doc::StoryRef::Body).contains("Saved past a silent portal"));
 }
 
+/// The hosted Browse button must ask for an account destination, just like F12.
+/// Merely testing file.saveAs bypasses the button's legacy file-dialog route.
+#[test]
+fn hosted_save_as_browse_uses_account_picker() {
+    use std::{cell::RefCell, rc::Rc};
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let received = requests.clone();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let host = craft::host::Host::builder(crate::APP).files(files.clone()).build();
+    let services = Services {
+        host_document: Some(Box::new(move |request| {
+            received.borrow_mut().push(request.clone());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut session = wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Keep this writing"));
+    session.path = Some("Documents/Original.docx".into());
+    session.run("text.insert", &json!({"text": "Unsaved edit. "})).unwrap();
+    let document = session.document_id().to_string();
+    let revision = session.rev().to_string();
+    let text = session.doc.plain_text(wordcraft_doc::StoryRef::Body);
+    let app = WordApp::new(session, services).with_host(Arc::new(host));
+    let mut h = file_page(app, "saveAs");
+    h.get_by_label("Browse…").click();
+    h.run_steps(4);
+    let requests = requests.borrow();
+    assert_eq!(requests.len(), 1, "Browse must request the host's account chooser");
+    let request = &requests[0];
+    assert_eq!(request.command, "file.saveAs");
+    assert_eq!(request.document, document);
+    assert_eq!(request.revision, revision);
+    assert_eq!(request.params, json!({}));
+    assert_eq!(files.requests().len(), 0, "no standalone picker or download before choosing an account path");
+    assert_eq!(h.state().session.path.as_deref(), Some(std::path::Path::new("Documents/Original.docx")));
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), text);
+    assert!(h.state().session.dirty);
+    assert!(h.state().ui.backstage, "the chooser has not confirmed a save");
+}
+
 /// #3535: File › Export offers WordCraft's own chooser as well, for its formats: the request
 /// asks for the fallback with the PDF type.
 #[test]

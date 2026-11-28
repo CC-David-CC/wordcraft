@@ -190,7 +190,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
     let page_band = (band - craft::ui::contract::pad_of(&craft::ui::runtime::env::Env::of(ui).tokens, Pad::Page)).max(0.0);
     let choice = MenuChoice::default();
     let current = app.ui.backstage_page.clone();
-    let show_discord = app.ui.show_discord;
+    let show_discord = app.ui.show_discord && app.services.host_document.is_none();
     // The row starts at the reading start, so the side menu is at the right in a mirrored interface.
     let _ = Row::new().fill().show(ui, |ui, _| {
         side_menu(ui, band, &current, has_document, show_discord, &choice);
@@ -240,8 +240,7 @@ fn page_body(ui: &mut Ui, app: &mut WordApp, page: &str) {
 }
 
 /// The side menu: Back, one button per page (the page buttons are one inspected region, from which
-/// the keytips take their rects), then About and the community link unless the user turned the
-/// community button off, as the title bar's pill does.
+/// the keytips take their rects), then About.
 fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_discord: bool, choice: &MenuChoice) {
     // At least the side menu's width and as tall as the window, About at its foot (production's 200 pt full-height
     // rail); its rows are the side menu place's (production's 38 pt rows of 14 pt names).
@@ -256,8 +255,7 @@ fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_dis
             ui.add_space(band);
             let _ = IconButton::command(IconSpec::svg(IconId::new("chevronLeft")), BackstagePageCommand::Back).show(ui);
         })
-        // The community link above About, both at the reading start, as production's bottom links: rows of the side
-        // menu place too, so they read in the rail's white ink over the brand colour, not a panel button's dark ink.
+        // About uses the side menu's ink and alignment.
         .footer(move |ui, _| {
             with_env(
                 ui,
@@ -338,6 +336,9 @@ pub(crate) fn go_to_page(app: &mut WordApp, id: &str) {
         }
         "save" => {
             let r = app.run("file.save", json!({}));
+            if r.as_ref().is_ok_and(|v| v.get("pendingSave").is_some() || v.get("hostRequested").is_some()) {
+                return;
+            }
             if r.is_ok_and(|v| v.get("saved").and_then(serde_json::Value::as_bool) == Some(true) || v.get("downloaded").is_some()) {
                 app.ui.backstage = false;
                 app.canvas.focus_page_after_pass();

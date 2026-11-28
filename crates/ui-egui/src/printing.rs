@@ -4,12 +4,15 @@ use serde_json::{Value, json};
 
 use crate::print_page::{NO_SCALING, ORIENTATIONS, PAGES_PER_SHEET, PARITIES, PrintPage, RANGES};
 
+/// The PDF frame loads asynchronously; its load/print errors must reach the same UI state.
+pub type BrowserSubmit = Box<dyn Fn(&[u8]) -> Result<std::sync::mpsc::Receiver<Result<String, String>>, String>>;
+
 /// Metadata for the app-owned commands. Inspecting it never discovers printers or submits.
 pub fn commands(app: &crate::WordApp) -> Vec<Value> {
     let enabled = match &app.services.print {
         Some(spool) if spool.chooses_printer() => app.printing.ready(),
-        Some(_) => true,
-        None => false,
+        Some(_) => !app.printing.busy(),
+        None => app.services.print_async.is_some() && !app.printing.busy(),
     };
     let submit_params = "pagesPerSheet?: 1|2|4|6|9|16|booklet|bookletReverse; range?: all|current|selection|custom; pages?: string (1-3,5); parity?: all|odd|even; copies?: integer 1..999; collate?: bool; orientation?: auto|portrait|landscape; paper?: none|Letter|Legal|A4|… (Layout › Size names: Scale to paper size, every page scaled onto that paper and centred; the document is unchanged). Native uses the selected printer, duplex and grayscale from ui.printSettings; omitted copies/collation use current settings. Browser printing opens its dialog. Submits only when explicitly executed.";
     vec![
@@ -187,6 +190,18 @@ pub fn feedback(message: &Feedback, translate: impl Fn(&str) -> String) -> Strin
     }
 }
 
+/// Browser acceptance is not proof of a spooled or physically printed job.
+pub(crate) fn app_feedback(app: &crate::WordApp, message: &Feedback) -> String {
+    if app.services.print_async.is_some() {
+        match message {
+            Feedback::Submitting => return tl!("Preparing print dialog…").to_string(),
+            Feedback::Submitted(_) => return tl!("Print dialog requested.").to_string(),
+            _ => {}
+        }
+    }
+    feedback(message, |label| crate::i18n::t(label).to_owned())
+}
+
 /// `ui.printCancel`: stop the job being submitted before it reaches the spooler. A job can wait
 /// a long time on a sleeping network printer's driver (#5710) with the print settings locked;
 /// once cancelled it is never sent, so the panel is free again at once: printer list and
@@ -259,15 +274,17 @@ fn job_of(settings: &Settings, collate: bool, options: Vec<(String, String)>) ->
 
 /// Build the upstream page-range/markup PDF and hand it to the spool.
 pub fn submit(app: &mut crate::WordApp, params: &Value) -> Result<Value, String> {
-    let Some(spool) = app.services.print.clone() else {
+    let spool = app.services.print.clone();
+    let browser = app.services.print_async.is_some();
+    if spool.is_none() && !browser {
         return Err("printing to the system print dialog isn't available here; export a PDF instead".into());
-    };
+    }
     // Save as PDF is WordCraft's own route, not the spooler's.
     if app.printing.settings.destination == Destination::File {
         app.print_pdf_dialog();
         return Ok(json!({"saveAsPdf": true}));
     }
-    let chooses = spool.chooses_printer();
+    let chooses = spool.as_ref().is_some_and(|spool| spool.chooses_printer());
     if chooses && !app.printing.ready() {
         return Err("Select an available printer in File > Print before submitting.".into());
     }
@@ -306,35 +323,40 @@ pub fn submit(app: &mut crate::WordApp, params: &Value) -> Result<Value, String>
             return Err("the selected pages and copies exceed the print-job page limit".into());
         }
         let len = bytes.len();
-        let mut print_options = Vec::new();
-        let orientation = params.get("orientation").and_then(|v| v.as_str()).unwrap_or(&app.print.settings.orientation);
-        let mode = wordcraft_engine::print::imposition(params).map_err(|e| e.to_string())?;
-        let is_landscape = if mode != wordcraft_engine::print::Imposition::Single {
-            let markup = wordcraft_engine::cmd::file::export_options(&app.session, &pdf_params).markup;
-            let lay = app.session.export_layout_with(markup);
-            wordcraft_engine::print::sheets(params, &lay, app.session.current_pages(&lay))
-                .map_err(|e| e.to_string())?
-                .first()
-                .is_some_and(|s| s.width > s.height)
-        } else if orientation == "landscape" {
-            true
-        } else if orientation == "portrait" {
-            false
+        let receiver = if let Some(print) = app.services.print_async.as_ref() {
+            print(&bytes)?
         } else {
-            let lay = app.session.export_layout();
-            lay.pages.first().is_some_and(|p| p.w > p.h)
+            let spool = spool.ok_or("the print spool is unavailable")?;
+            let mut print_options = Vec::new();
+            let orientation = params.get("orientation").and_then(|v| v.as_str()).unwrap_or(&app.print.settings.orientation);
+            let mode = wordcraft_engine::print::imposition(params).map_err(|e| e.to_string())?;
+            let is_landscape = if mode != wordcraft_engine::print::Imposition::Single {
+                let markup = wordcraft_engine::cmd::file::export_options(&app.session, &pdf_params).markup;
+                let lay = app.session.export_layout_with(markup);
+                wordcraft_engine::print::sheets(params, &lay, app.session.current_pages(&lay))
+                    .map_err(|e| e.to_string())?
+                    .first()
+                    .is_some_and(|s| s.width > s.height)
+            } else if orientation == "landscape" {
+                true
+            } else if orientation == "portrait" {
+                false
+            } else {
+                let lay = app.session.export_layout();
+                lay.pages.first().is_some_and(|p| p.w > p.h)
+            };
+            // Scale to paper size: ask the printer for that paper too, so it takes it from the right tray.
+            if let Some(media) = wordcraft_engine::print::paper(params).ok().flatten().and_then(|(name, _, _)| pwg_media(name)) {
+                print_options.push(("media".into(), media.into()));
+            }
+            if is_landscape {
+                print_options.push(("orientation-requested".into(), "4".into()));
+                print_options.push(("landscape".into(), "true".into()));
+            } else {
+                print_options.push(("orientation-requested".into(), "3".into()));
+            }
+            spool.submit(bytes, job_of(&settings, collate, print_options))
         };
-        // Scale to paper size: ask the printer for that paper too, so it takes it from the right tray.
-        if let Some(media) = wordcraft_engine::print::paper(params).ok().flatten().and_then(|(name, _, _)| pwg_media(name)) {
-            print_options.push(("media".into(), media.into()));
-        }
-        if is_landscape {
-            print_options.push(("orientation-requested".into(), "4".into()));
-            print_options.push(("landscape".into(), "true".into()));
-        } else {
-            print_options.push(("orientation-requested".into(), "3".into()));
-        }
-        let receiver = spool.submit(bytes, job_of(&settings, collate, print_options));
         app.printing.begin(receiver).map_err(|_| "A print job is already being submitted.".to_owned())?;
         app.print_feedback_seen = None;
         app.print_gen = app.print_gen.wrapping_add(1);
@@ -342,7 +364,7 @@ pub fn submit(app: &mut crate::WordApp, params: &Value) -> Result<Value, String>
     });
     match result {
         Ok(len) => {
-            app.status(tl!("Submitting print job…"));
+            app.status(if browser { tl!("Preparing print dialog…") } else { tl!("Submitting print job…") });
             Ok(json!({"printing": true, "bytes": len, "pending": true}))
         }
         Err(error) => {

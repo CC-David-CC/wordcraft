@@ -102,3 +102,7 @@ languages, screen-reader access, ecosystem decisions (VBA, add-ins, cloud), an i
 | 2026-10-10 | major | Created: milestones moved from ROADMAP.md with remaining hours; Current focus from gaps.md; M15–M16 added |
 | 2026-10-10 | trivial | M11: ink pens and eraser landed (#307) |
 | 2026-10-11 | trivial | M11: lasso, Add Pen, Ink to Shape and Ink Replay landed (#395) |
+
+### Maintained-fork revision — 2026-11-16
+
+WebOS document-host integration added under qualification. Native host and adapter regressions pass; actual-engine browser and release results remain the parent assembly’s responsibility. Upstream feature/parity priorities are unchanged.

@@ -12,3 +12,6 @@ plan/
 /.nightly-input
 /craft-i18n
 __pycache__/
+
+/webos/__pycache__/
+/webos/tests/__pycache__/
