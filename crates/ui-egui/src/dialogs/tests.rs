@@ -879,14 +879,7 @@ fn modify_style_font_box_finds_the_family() {
     use egui_kittest::kittest::{By, Queryable};
     let mut app = app_with("Example");
     assert!(crate::dialogs::open(&mut app, "modifyStyle", &json!({"style": "Normal"})).is_some());
-    let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
-        |ui, app: &mut WordApp| {
-            let ctx = ui.ctx().clone();
-            crate::test_harness::driver_logic(&ctx, app);
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(|_| app);
     h.run_steps(3);
     h.get(By::new().role(egui::accesskit::Role::ComboBox).label("Font:").value(wordcraft_doc::styles::BODY_FONT).predicate(|node| !node.is_hidden()))
         .focus();

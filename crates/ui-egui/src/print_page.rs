@@ -500,14 +500,14 @@ mod tests {
             let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 1200.0)).build_ui_state(
                 |ui, app: &mut WordApp| {
                     let ctx = ui.ctx().clone();
-                    crate::test_harness::driver_logic(&ctx, app);
+                    crate::test_harness::logic(&ctx, app);
                     export_formats(app, ui);
                 },
                 WordApp::new(session, Services::default()).with_host(Arc::new(host)),
             );
-            h.run_steps(4);
+            crate::test_harness::frames(&mut h, 4);
             h.get_by_label(label).click();
-            h.run_steps(4);
+            crate::test_harness::frames(&mut h, 4);
             assert_eq!(h.state().session.path.as_deref(), Some(std::path::Path::new("Source.docx")), "{label}: export preserves the open document");
             assert!(h.state().session.dirty, "{label}: export preserves pending edits");
             let requests = files.requests();
