@@ -15,8 +15,12 @@ fn app() -> WordApp {
 /// Send one request the way the control channel does and return the reply.
 fn send(a: &mut WordApp, method: &str, params: Value) -> Value {
     let ctx = crate::test_harness::context();
+    send_to_context(a, &ctx, method, params)
+}
+
+fn send_to_context(a: &mut WordApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
     let (req, _reply) = ControlRequest::new(method, params);
-    match handle(a, &ctx, &req) {
+    match handle(a, ctx, &req) {
         Reply::Done(v) => v,
         _ => json!({"ok": false, "error": "not a reply"}),
     }
@@ -121,4 +125,27 @@ fn closing_an_addressed_document_keeps_unsaved_work_unless_forced() {
     assert_eq!(r["ok"], true, "{r}");
     assert!(!a.session.is_open(clean) && a.session.is_open(second));
     assert_eq!(a.session.document_id(), active);
+}
+
+#[test]
+fn hosted_focus_restores_the_active_document_canvas() {
+    let services = Services { host_document: Some(Box::new(|_| Ok(()))), ..Services::default() };
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Hosted document")), services);
+    let mut harness = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(|_| app);
+    harness.run_steps(6);
+    let doc = harness.state().session.document_id();
+    let ctx = harness.ctx.clone();
+    ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+
+    let invalid = send_to_context(harness.state_mut(), &ctx, "ui.focus", json!({"doc": null}));
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    assert!(!harness.state().canvas.focused(&ctx));
+    let focused = send_to_context(harness.state_mut(), &ctx, "ui.focus", json!({"doc": doc}));
+    assert_eq!(focused["ok"], true, "{focused}");
+    harness.run_steps(2);
+    assert!(harness.state().canvas.focused(&ctx));
 }
