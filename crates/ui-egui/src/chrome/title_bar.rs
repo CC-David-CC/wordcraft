@@ -31,7 +31,7 @@ use crate::WordApp;
 
 /// Fills the shell's title slot: the title bar, and what its title and Close report.
 pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
-    if super::compact(ui) && app.has_document() {
+    if super::compact(app, ui) && app.has_document() {
         ui.horizontal_wrapped(|ui| {
             Button::command(CommandRef::new("ui.backstage")).label(tl!("File").to_string()).show(ui);
             Button::command(CommandRef::new("file.save")).label(tl!("Save").to_string()).show(ui);

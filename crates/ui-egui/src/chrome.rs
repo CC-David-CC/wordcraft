@@ -28,9 +28,9 @@ pub(crate) struct ChromeOpen {
     pub(crate) status_fit: Fit,
 }
 
-/// Below this width the normal ribbon groups no longer fit. Measure the app's own viewport.
-pub(crate) fn compact(ui: &egui::Ui) -> bool {
-    ui.ctx().content_rect().width() < 520.0
+/// Use the simplified toolbars in a narrow WebOS document window.
+pub(crate) fn compact(app: &crate::WordApp, ui: &egui::Ui) -> bool {
+    app.services.host_document.is_some() && ui.ctx().content_rect().width() < 520.0
 }
 
 /// The steps a bar's group of controls takes in a narrow window, from the fullest to the most compact.
