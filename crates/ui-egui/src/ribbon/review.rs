@@ -216,18 +216,20 @@ pub(super) fn developer(row: &mut RibbonRow<'_>, app: &mut WordApp) {
 }
 
 /// The Help tab.
-pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
+pub(super) fn help(row: &mut RibbonRow<'_>, app: &mut WordApp) {
     row.group(RibbonGroup::new("help.help", tl!("Help").to_string(), IconId::new("help").into()), |ui| {
         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "about"})))
             .label(tl!("Help").to_string())
             .icon(IconId::new("help"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        Button::command(CommandRef::new("ui.checkForUpdates"))
-            .label(tl!("Check for\nUpdates…").to_string())
-            .icon(IconId::new("checkForUpdates"))
-            .arrangement(Arrangement::Stacked)
-            .show(ui);
+        if app.services.host_save.is_none() {
+            Button::command(CommandRef::new("ui.checkForUpdates"))
+                .label(tl!("Check for\nUpdates…").to_string())
+                .icon(IconId::new("checkForUpdates"))
+                .arrangement(Arrangement::Stacked)
+                .show(ui);
+        }
     });
     row.group(RibbonGroup::new("help.agents", tl!("Agents").to_string(), IconId::new("macros").into()), |ui| {
         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "commands"})))

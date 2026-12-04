@@ -68,6 +68,14 @@ pub fn credits() -> Credits {
 /// The About tab's contents: name, blurb, version and build, and the project links in the old About's order (site,
 /// Discord, source), one to a line.
 pub fn about_info() -> AboutInfo {
+    identity().links([
+        AboutLink::new(tl!("getartcraft.com/apps/wordcraft").to_string(), "https://getartcraft.com/apps/wordcraft"),
+        AboutLink::new(tl!("Join us on Discord: discord.gg/artcraft").to_string(), "https://discord.gg/artcraft"),
+        AboutLink::new(tl!("Source code: github.com/storytold/wordcraft").to_string(), "https://github.com/storytold/wordcraft"),
+    ])
+}
+
+fn identity() -> AboutInfo {
     let build = option_env!("WORDCRAFT_BUILD_SHA").map(|s| s.get(..8).unwrap_or(s)).unwrap_or(tl!("development build"));
     // The dialog's own "Version {version}" words the line, so this is the number and the build only.
     let version = crate::i18n::fmt(tl!("{version} ({build})"), &[("version", env!("CARGO_PKG_VERSION")), ("build", build)]);
@@ -76,11 +84,6 @@ pub fn about_info() -> AboutInfo {
         tl!("A free, open-source word processor written from scratch in Rust.\nPart of the Crafting Apps from the ArtCraft team.").to_string(),
         version.to_string(),
     )
-    .links([
-        AboutLink::new(tl!("getartcraft.com/apps/wordcraft").to_string(), "https://getartcraft.com/apps/wordcraft"),
-        AboutLink::new(tl!("Join us on Discord: discord.gg/artcraft").to_string(), "https://discord.gg/artcraft"),
-        AboutLink::new(tl!("Source code: github.com/storytold/wordcraft").to_string(), "https://github.com/storytold/wordcraft"),
-    ])
     .built_with(tl!("MIT OR Apache-2.0. Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.").to_string())
 }
 
@@ -89,4 +92,60 @@ pub fn about_info() -> AboutInfo {
 pub(crate) fn about(tab: AboutTab) -> HostedAbout {
     // PLAN: assumed `HostedAbout::layout(self, AboutLayout) -> Self` (look-dialogs-b framework fix)
     HostedAbout::new(about_info(), credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
+}
+
+/// Hosted credits use selectable names and include the installed language licenses.
+pub(crate) struct WorkspaceAbout(pub AboutTab);
+
+impl craft::ui::dialog::StackDialog for WorkspaceAbout {
+    type Result = ();
+
+    fn id(&self) -> craft::ui::dialog::DialogId {
+        craft::ui::dialog::dialog_id("wordcraft-workspace-about")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _: &craft::ui::dialog::DialogStack) -> Option<craft::ui::dialog::DialogResult<()>> {
+        use craft::ui::contract::Bind;
+        use craft::ui::patterns::form_dialogs::FormDialog;
+        use craft::ui::sections::{DialogRole, FooterButton};
+        let close = FooterButton::new(tl!("Close").to_string(), DialogRole::Cancel);
+        let result = FormDialog::new(tl!("About WordCraft").to_string(), Bind::bound(&mut self.0)).shaped(|form| form.buttons([close])).show(
+            ui,
+            |ui, _, selected| {
+                ui.horizontal_wrapped(|ui| {
+                    for (tab, text) in [
+                        (AboutTab::About, tl!("About")),
+                        (AboutTab::Contributors, tl!("Contributors")),
+                        (AboutTab::Models, tl!("Models")),
+                        (AboutTab::App(0), tl!("Language data")),
+                    ] {
+                        ui.selectable_value(selected, tab, text.to_string());
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| match *selected {
+                    AboutTab::Contributors => {
+                        for person in CONTRIBUTORS {
+                            let name = person.display_name.or(person.real_name).unwrap_or(person.login);
+                            ui.label(format!("{name} · {} {}", person.commits, tl!("Commits")));
+                        }
+                    }
+                    AboutTab::Models => {
+                        for model in MODELS {
+                            ui.label(format!("{} · {} {} · {} {}", model.company, model.model, model.version, model.commits, tl!("Commits")));
+                        }
+                    }
+                    AboutTab::App(0) => crate::language_packs::language_data(ui),
+                    _ => {
+                        let info = identity();
+                        ui.heading(format!("{} {}", info.app_name.as_str(), info.version.as_str()));
+                        ui.label(info.blurb.as_str());
+                        ui.label(info.built_with.as_str());
+                    }
+                });
+                true
+            },
+        );
+        result.closed.map(|_| craft::ui::dialog::DialogResult::Cancel)
+    }
 }
