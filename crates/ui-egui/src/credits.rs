@@ -218,3 +218,59 @@ mod tests {
         assert!(slim_last.right() <= slim_table.right() + 1.0, "the narrower table still fits its last column: {slim_last:?} in {slim_table:?}");
     }
 }
+
+/// Hosted credits use selectable names and include the installed language licenses.
+pub(crate) struct WorkspaceAbout(pub AboutTab);
+
+impl craft::ui::dialog::StackDialog for WorkspaceAbout {
+    type Result = ();
+
+    fn id(&self) -> craft::ui::dialog::DialogId {
+        craft::ui::dialog::dialog_id("wordcraft-workspace-about")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _: &craft::ui::dialog::DialogStack) -> Option<craft::ui::dialog::DialogResult<()>> {
+        use craft::ui::contract::Bind;
+        use craft::ui::patterns::form_dialogs::FormDialog;
+        use craft::ui::sections::{DialogRole, FooterButton};
+        let close = FooterButton::new(tl!("Close").to_string(), DialogRole::Cancel);
+        let result = FormDialog::new(tl!("About WordCraft").to_string(), Bind::bound(&mut self.0)).shaped(|form| form.buttons([close])).show(
+            ui,
+            |ui, _, selected| {
+                ui.horizontal_wrapped(|ui| {
+                    for (tab, text) in [
+                        (AboutTab::About, tl!("About")),
+                        (AboutTab::Contributors, tl!("Contributors")),
+                        (AboutTab::Models, tl!("Models")),
+                        (AboutTab::App(0), tl!("Language data")),
+                    ] {
+                        ui.selectable_value(selected, tab, text.to_string());
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| match *selected {
+                    AboutTab::Contributors => {
+                        for person in CONTRIBUTORS {
+                            let name = person.display_name.or(person.real_name).unwrap_or(person.login);
+                            ui.label(format!("{name} · {} {}", person.commits, tl!("Commits")));
+                        }
+                    }
+                    AboutTab::Models => {
+                        for model in MODELS {
+                            ui.label(format!("{} · {} {} · {} {}", model.company, model.model, model.version, model.commits, tl!("Commits")));
+                        }
+                    }
+                    AboutTab::App(0) => crate::language_packs::language_data(ui),
+                    _ => {
+                        let info = about_info();
+                        ui.heading(format!("{} {}", info.app_name.as_str(), info.version.as_str()));
+                        ui.label(info.blurb.as_str());
+                        ui.label(info.built_with.as_str());
+                    }
+                });
+                true
+            },
+        );
+        result.closed.map(|_| craft::ui::dialog::DialogResult::Cancel)
+    }
+}

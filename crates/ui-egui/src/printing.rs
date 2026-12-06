@@ -4,12 +4,15 @@ use serde_json::{Value, json};
 
 use crate::print_page::{NO_SCALING, ORIENTATIONS, PAGES_PER_SHEET, PARITIES, PrintPage, RANGES};
 
+/// The PDF frame loads asynchronously; its load/print errors must reach the same UI state.
+pub type BrowserSubmit = Box<dyn Fn(&[u8]) -> Result<std::sync::mpsc::Receiver<Result<String, String>>, String>>;
+
 /// Metadata for the app-owned commands. Inspecting it never discovers printers or submits.
 pub fn commands(app: &crate::WordApp) -> Vec<Value> {
     let enabled = match &app.services.print {
         Some(spool) if spool.chooses_printer() => app.printing.ready(),
-        Some(_) => true,
-        None => false,
+        Some(_) => !app.printing.busy(),
+        None => app.services.print_async.is_some() && !app.printing.busy(),
     };
     let submit_params = "pagesPerSheet?: 1|2|4|6|9|16|booklet|bookletReverse; range?: all|current|selection|custom; pages?: string (1-3,5); parity?: all|odd|even; copies?: integer 1..999; collate?: bool; orientation?: auto|portrait|landscape; paper?: none|Letter|Legal|A4|… (Layout › Size names: Scale to paper size, every page scaled onto that paper and centred; the document is unchanged). Native uses the selected printer, duplex and grayscale from ui.printSettings; omitted copies/collation use current settings. Browser printing opens its dialog. Submits only when explicitly executed.";
     vec![
@@ -187,6 +190,18 @@ pub fn feedback(message: &Feedback, translate: impl Fn(&str) -> String) -> Strin
     }
 }
 
+/// Browser acceptance is not proof of a spooled or physically printed job.
+pub(crate) fn app_feedback(app: &crate::WordApp, message: &Feedback) -> String {
+    if app.services.print_async.is_some() {
+        match message {
+            Feedback::Submitting => return tl!("Preparing print dialog…").to_string(),
+            Feedback::Submitted(_) => return tl!("Print dialog requested.").to_string(),
+            _ => {}
+        }
+    }
+    feedback(message, |label| crate::i18n::t(label).to_owned())
+}
+
 /// `ui.printCancel`: stop the job being submitted before it reaches the spooler. A job can wait
 /// a long time on a sleeping network printer's driver (#5710) with the print settings locked;
 /// once cancelled it is never sent, so the panel is free again at once: printer list and
@@ -360,7 +375,7 @@ pub fn submit(app: &mut crate::WordApp, params: &Value) -> Result<Value, String>
     });
     match result {
         Ok(len) => {
-            app.status(tl!("Submitting print job…"));
+            app.status(if app.services.print_async.is_some() { tl!("Preparing print dialog…") } else { tl!("Submitting print job…") });
             Ok(json!({"printing": true, "bytes": len, "pending": true}))
         }
         Err(error) => {
