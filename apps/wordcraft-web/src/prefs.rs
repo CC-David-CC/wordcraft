@@ -49,11 +49,11 @@ pub fn open(hosted: bool, profile: Option<&str>) -> (SharedSettings<Prefs>, craf
 fn options(hosted: bool, profile: Option<&str>) -> craft::settings::OpenOptions<Prefs> {
     use std::time::Duration;
     use craft::settings::{LegacyFile, Location, OpenOptions};
-    use wordcraft_ui_egui::prefs::legacy_ui_json;
+    use wordcraft_ui_egui::prefs::legacy_ui_json_slots;
 
     let location = scoped_key("wordcraft", hosted, profile).map_or(Location::Memory, |path| Location::Dir(path.into()));
     let legacy = storage_key(hosted, profile)
-        .map(|path| LegacyFile { path: path.into(), parse: legacy_ui_json })
+        .map(|path| LegacyFile { paths: vec![path.into()], parse: legacy_ui_json_slots })
         .into_iter()
         .collect();
     OpenOptions::new(location).debounce(Duration::ZERO).legacy(legacy)

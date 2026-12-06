@@ -119,6 +119,10 @@ impl WordApp {
         if !clipboard.arrived() {
             return;
         }
+        if std::mem::take(&mut self.canvas.ignore_next_paste) {
+            self.canvas.paste_wait_since = None;
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         {
             if !self.document_is_paste_target(ctx) || clipboard.formats().is_empty() {

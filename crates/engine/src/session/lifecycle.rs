@@ -22,7 +22,7 @@ impl Session {
         let name = path.to_string_lossy();
         if let Err(e) = crate::file_access::check_read(&name)
             .and_then(|()| crate::file_access::check_write(&name))
-            .and_then(|()| wordcraft_proof::save_user_dictionary(path, removed).map_err(|e| e.to_string()))
+            .and_then(|()| crate::custom_dict::save_custom_dictionary(path, removed))
         {
             log::warn!("custom dictionary: save failed: {e}");
         }
@@ -51,6 +51,7 @@ impl Session {
             page_hint,
             new_header_parts,
             hf_return,
+            hf_section,
             history,
             undo_evicted,
             redo,
@@ -97,6 +98,7 @@ impl Session {
             path,
             file_name,
             user_dict_path: None,
+            default_user_dict_path: None,
             dirty,
             clipboard: None,
             pending_move,
@@ -115,6 +117,7 @@ impl Session {
             status: String::new(),
             new_header_parts,
             hf_return,
+            hf_section,
             review_style: None,
             history,
             undo_evicted,
@@ -130,6 +133,7 @@ impl Session {
             untitled,
             made_rev,
             protect_facts: std::sync::Mutex::new(None),
+            format_state: std::sync::Mutex::new(None),
             ime_body_epoch,
             ime_state_revision: None,
             ime_state_seen: None,
@@ -155,6 +159,7 @@ impl Session {
             merge,
             ui_requests: Vec::new(),
             math,
+            math_left: false,
             math_latex: false,
             math_normal_text: false,
             also_selected,

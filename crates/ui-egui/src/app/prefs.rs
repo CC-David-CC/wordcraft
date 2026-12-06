@@ -23,6 +23,7 @@ impl WordApp {
         ui.keyboard = Shortcuts(self.session.keymap().clone());
         ui.ribbon = self.session.ribbon.clone();
         ui.ink_pens = self.session.view.draw.pens.clone();
+        ui.recent = ui.recent.iter().map(|p| crate::prefs::contract_recent_path(p)).collect();
         ui
     }
 
@@ -54,6 +55,8 @@ impl WordApp {
         self.ui.tab = DEFAULT_TAB.into();
         let recent_fonts = recent_fonts_from(self.ui.font_picker.recent.iter().map(String::as_str));
         self.ui.font_picker.recent = recent_fonts;
+        let mut seen_recent = std::collections::HashSet::with_capacity(self.ui.recent.len());
+        self.ui.recent = self.ui.recent.iter().map(|p| crate::prefs::expand_recent_path(p)).filter(|p| seen_recent.insert(p.clone())).collect();
         // Settings from before the theme setting: their dark-mode switch picks Dark or Light.
         if let Some(dark) = self.ui.legacy_dark.take() {
             self.ui.theme = if dark { theme::Appearance::Dark } else { theme::Appearance::Light };
@@ -71,10 +74,16 @@ impl WordApp {
             self.session.author = author;
         }
         self.session.initials = std::mem::take(&mut self.ui.initials).chars().take(wordcraft_engine::cmd::options::MAX_INITIALS_CHARS).collect();
-        for w in std::mem::take(&mut self.ui.dictionary).iter().take(MAX_DICTIONARY) {
-            let w = w.trim();
-            if !w.is_empty() && w.chars().count() <= wordcraft_engine::cmd::options::MAX_WORD_CHARS {
-                wordcraft_engine::proof::add_word(w);
+        // A bound custom dictionary file is the source of truth: `load_user_dictionary` reads it
+        // at start-up. Restoring the `ui.json` copy first would let a missing or unreadable file's
+        // words reach the default `custom-dictionary.txt` on the next Add to Dictionary (#5840).
+        let saved_words = std::mem::take(&mut self.ui.dictionary);
+        if self.ui.editing.custom_dictionary.is_none() {
+            for w in saved_words.iter().take(MAX_DICTIONARY) {
+                let w = w.trim();
+                if !w.is_empty() && w.chars().count() <= wordcraft_engine::cmd::options::MAX_WORD_CHARS {
+                    wordcraft_engine::proof::add_word(w);
+                }
             }
         }
         self.session.prefs = std::mem::take(&mut self.ui.editing);
