@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod cmd;
 mod default_formatting;
+pub mod custom_dict;
 pub(crate) mod doc_state;
 pub mod file_access;
 pub(crate) mod ime;
@@ -16,6 +17,7 @@ pub mod io;
 mod io_ext;
 pub mod keymap;
 pub(crate) mod locale;
+pub mod malloc_tuning;
 pub mod math_gallery;
 pub mod packs;
 pub(crate) mod prefs;
@@ -83,6 +85,8 @@ pub enum CmdError {
     Params(String),
     #[error("not available: {0}")]
     Disabled(String),
+    #[error("the clipboard is empty")]
+    ClipboardEmpty,
     #[error("{0}")]
     Failed(String),
 }
