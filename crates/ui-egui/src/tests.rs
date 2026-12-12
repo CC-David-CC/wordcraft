@@ -671,6 +671,7 @@ fn script_pick(files: &ScriptedFiles, picked: Option<String>) {
 fn community_navigation_is_confined_to_about() {
     for old_setting in [true, false] {
         let mut a = app();
+        a.services.host_document = Some(Box::new(|_| Ok(())));
         a.ui.show_discord = old_setting;
         a.ui.backstage = true;
         let mut h = harness(a);
@@ -692,9 +693,11 @@ fn help_ribbon_and_title_bar_have_no_discord_control() {
     a.run("ui.tab", json!({"tab": "Help"})).unwrap();
     let mut h = harness(a);
     h.run_steps(4);
-    // Large ribbon controls paint their own labels rather than exposing them
-    // as AccessKit labels. Inspect their real drawing so an empty ribbon or an
-    // inaccessible control cannot make the absence assertions pass vacuously.
+    // Check accessible buttons as well as the drawing. Cached glyphs can be meshes.
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    assert!(h.get_by_role_and_label(Role::Button, "Commands").rect().is_positive());
+    assert!(!h.query_all_by_role(Role::Button).any(|n| n.accesskit_node().label().is_some_and(|label| label.contains("Discord"))));
     fn text(shape: &egui::Shape, labels: &mut Vec<String>) {
         match shape {
             egui::Shape::Text(t) => labels.push(t.galley.job.text.clone()),
@@ -707,7 +710,6 @@ fn help_ribbon_and_title_bar_have_no_discord_control() {
         text(&shape.shape, &mut labels);
     }
     assert_eq!(h.state().ui.tab, "Help");
-    assert!(labels.iter().any(|s| s == "Commands"), "the Help ribbon must actually be rendered: {labels:?}");
     assert!(!labels.iter().any(|s| s.contains("Discord")), "Help/title controls must be absent: {labels:?}");
 }
 

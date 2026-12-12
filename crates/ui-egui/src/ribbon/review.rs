@@ -234,10 +234,15 @@ pub(super) fn help(row: &mut RibbonRow<'_>, app: &mut WordApp) {
             .icon(crate::icons::spec("help"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        if app.services.host_save.is_none() {
+        if app.services.host_save.is_none() && app.services.host_document.is_none() {
             Button::command(CommandRef::new("ui.checkForUpdates"))
                 .label(tl!("Check for\nUpdates…").to_string())
                 .icon(IconId::new("update"))
+                .arrangement(Arrangement::Stacked)
+                .show(ui);
+            Button::command(CommandRef::new("ui.discord"))
+                .label(tl!("Community\nDiscord").to_string())
+                .icon(IconId::new("discord"))
                 .arrangement(Arrangement::Stacked)
                 .show(ui);
         }

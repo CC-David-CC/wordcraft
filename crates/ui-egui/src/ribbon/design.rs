@@ -62,13 +62,14 @@ pub(super) fn design(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                 crate::tl!("Theme Fonts"),
                 Some("design.themeFonts"),
                 |ui, _| {
-                    egui::ScrollArea::vertical().id_salt("wordcraft_theme_font_pairs").max_height(320.0).show(ui, |ui| {
+                    // The menu already scrolls long lists.
+                    {
                         for (label, heading, body) in font_choices(app) {
                             MenuItem::command(CommandRef::with_params("design.themeFonts", json!({"heading": heading, "body": body})))
                                 .label(label)
                                 .show(ui);
                         }
-                    });
+                    }
                 },
             );
         });

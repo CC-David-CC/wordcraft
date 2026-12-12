@@ -302,6 +302,22 @@ impl WordApp {
         self.dispatch_document_command(id, params, bitmap_if_empty)
     }
 
+    fn browser_destination(&self, id: &str, params: &Value) -> Result<String, String> {
+        if id == "file.exportCopy" && params.get("path").and_then(Value::as_str).is_none() {
+            return Err("Export requires a destination".into());
+        }
+        let name = params.get("path").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| self.web_save_name(id));
+        // Inspect only the suffix bytes: no full-name allocation or UTF-8 slicing.
+        let has_pdf_suffix = name.as_bytes().last_chunk::<4>().is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".pdf"));
+        let name = if matches!(id, "file.exportPdf" | "file.printPdf") && !has_pdf_suffix { format!("{name}.pdf") } else { name };
+        if id == "file.exportCopy" && self.session.path.as_deref() == Some(std::path::Path::new(&name)) {
+            return Err("Export requires a different destination from the open document.".into());
+        }
+        // `copy` (File › Export, #6131) writes a copy: the document keeps its unsaved changes,
+        // its name and its save stamps, as for a PDF.
+        Ok(name)
+    }
+
     fn dispatch_document_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
         self.clear_command_targets(id);
         if let Some(error) = self.document_required_error(id) {
@@ -344,18 +360,7 @@ impl WordApp {
         if self.browser_saves()
             && matches!(id, "file.save" | "file.saveAs" | "file.exportCopy" | "file.exportPdf" | "file.exportPng" | "file.printPdf")
         {
-            if id == "file.exportCopy" && params.get("path").and_then(Value::as_str).is_none() {
-                return Err("Export requires a destination".into());
-            }
-            let name = params.get("path").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| self.web_save_name(id));
-            // Inspect only the suffix bytes: no full-name allocation or UTF-8 slicing.
-            let has_pdf_suffix = name.as_bytes().last_chunk::<4>().is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".pdf"));
-            let name = if matches!(id, "file.exportPdf" | "file.printPdf") && !has_pdf_suffix { format!("{name}.pdf") } else { name };
-            if id == "file.exportCopy" && self.session.path.as_deref() == Some(std::path::Path::new(&name)) {
-                return Err("Export requires a different destination from the open document.".into());
-            }
-            // `copy` (File › Export, #6131) writes a copy: the document keeps its unsaved changes,
-            // its name and its save stamps, as for a PDF.
+            let name = self.browser_destination(id, &params)?;
             let as_copy = self.copy_save(id, &name, &params)?;
             // A save with a password encrypts this and later saves (`file.save`'s `password`).
             if matches!(id, "file.save" | "file.saveAs")

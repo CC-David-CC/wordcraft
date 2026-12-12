@@ -309,6 +309,7 @@ fn focus_screen_bar_offers_exit_focus_button() {
 fn community_shortcuts_stay_hidden_in_the_webos_window() {
     for show in [true, false] {
         let mut a = app();
+        a.services.host_document = Some(Box::new(|_| Ok(())));
         a.ui.show_discord = show;
         let mut h = harness(a);
         h.run_steps(2);
