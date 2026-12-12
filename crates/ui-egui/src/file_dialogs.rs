@@ -104,6 +104,8 @@ pub(crate) enum AfterPick {
     /// Insert the contents of the picked file at the caret.
     #[cfg(not(target_arch = "wasm32"))]
     Object { document: u64 },
+    /// Add the chosen image behind the document's page text.
+    PictureWatermark { document: u64, scale: i64, fade: i64 },
     /// Save the document there, then carry on.
     SaveAs { after: AfterSave, document: u64 },
     /// Save a copy there in this format (`pdf`, `docx`, `png`…).
@@ -366,6 +368,9 @@ impl WordApp {
                         r
                     }
                     AfterPick::Picture => self.insert_or_change_picture(json!({"data": data})),
+                    AfterPick::PictureWatermark { document, scale, fade } => {
+                        self.apply_picture_watermark(document, json!({"data": data, "scale": scale, "fade": fade}))
+                    }
                     AfterPick::Recipients => self.load_recipients(json!({"path": name, "data": data})),
                     _ => Err("this kind of pick answers with a path".into()),
                 }
@@ -439,6 +444,10 @@ impl WordApp {
                 }
                 self.run("insert.object", json!({"path": path}))
             }
+            AfterPick::PictureWatermark { document, scale, fade } => {
+                let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
+                self.apply_picture_watermark(document, json!({"path": path, "scale": scale, "fade": fade}))
+            }
             AfterPick::Font => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
                 self.add_fonts(vec![(path.clone(), json!({"path": path}))])
@@ -469,29 +478,16 @@ impl WordApp {
                     self.clear_export_error();
                     return Ok(json!({"cancelled": true}));
                 };
-                let r = if ext == "png" {
-                    self.run("file.exportPng", json!({"path": path}))
-                } else if ext == "xml" || ext == crate::print_page::EXPORT_WORD_2003 {
-                    // The engine takes an explicit format only for an .xml path, and a system Save
-                    // dialog lets the user type any name: give it the extension
-                    // (`notes.docx` becomes `notes.xml`, `notes.v2` `notes.v2.xml`).
-                    let named = crate::print_page::export_name(&path, "xml");
-                    if named != path {
-                        path = named;
-                        // The dialog only confirmed the name it was given, not this one.
-                        if std::path::Path::new(&path).exists() {
-                            // Callers drop the result, so say it where the person sees it.
-                            return Err(self.fail_export(format!("{path} already exists; choose another name")));
-                        }
+                let suffix = crate::print_page::export_file_ext(&ext);
+                let named = crate::print_page::export_name(&path, suffix);
+                if named != path {
+                    path = named;
+                    if std::path::Path::new(&path).exists() {
+                        return Err(self.fail_export(format!("{path} already exists; choose another name")));
                     }
-                    // Word XML even over a Word 2003 XML file, which a save by path would keep.
-                    let format = if ext == "xml" { wordcraft_engine::cmd::file::FORMAT_FLAT_OPC } else { crate::print_page::EXPORT_WORD_2003 };
-                    // An export is a copy: the document keeps its own file and changes (#6131).
-                    self.run("file.saveAs", json!({"path": path, "format": format, "copy": true}))
-                } else {
-                    // An export is a copy: the document keeps its own file and changes (#6131).
-                    self.run("file.saveAs", json!({"path": path, "copy": true}))
-                };
+                }
+                let params = export_copy_params(&ext, path.clone());
+                let r = self.run("file.exportCopy", params);
                 match &r {
                     Ok(_) => {
                         self.clear_export_error();
@@ -528,7 +524,7 @@ impl WordApp {
                 // `fail_save_as` reaches both.
                 let result = picked.map(|path| self.run("file.save", json!({"path": path})));
                 let saved = matches!(&result, Some(Ok(v)) if v.get("saved").and_then(Value::as_bool) == Some(true) || v.get("downloaded").is_some());
-                if saved {
+                if saved && !matches!(&result, Some(Ok(v)) if v.get("pendingSave").is_some()) {
                     self.ui.backstage = false;
                     if let Some(ctx) = self.ctx.clone() {
                         self.canvas.focus_page(&ctx);
@@ -561,6 +557,14 @@ impl WordApp {
 
     /// File › Save As › Browse uses the host's save path.
     pub fn save_as_dialog(&mut self) {
+        // Hosted document windows use the same account-owned destination command
+        // as F12. The standalone web picker only returns a suggested filename.
+        if self.services.host_document.is_some() {
+            if let Err(error) = self.run("file.saveAs", json!({})) {
+                self.fail_save_as(&error);
+            }
+            return;
+        }
         if !self.browser_saves() {
             let _ = self.save_as(AfterSave::Nothing);
             return;
@@ -661,6 +665,18 @@ impl WordApp {
     /// File › Export: ask where to save a copy in this format, then write it.
     pub(crate) fn export_dialog(&mut self, ext: &str) {
         let req = self.export_request(ext);
+        if self.browser_saves() {
+            let name = req.file_name.clone().expect("export has a suggested name");
+            let result = if self.services.host_document.is_some() {
+                self.request_host_document("file.exportCopy", export_copy_params(ext, name))
+            } else {
+                self.run("file.exportCopy", export_copy_params(ext, name))
+            };
+            if let Err(error) = result {
+                self.fail_export(error);
+            }
+            return;
+        }
         // A refusal or failure is reported by `finish_pick` itself (Export page and status bar).
         let _ = self.ask_file(req, AfterPick::Export { ext: ext.to_string() });
     }
@@ -669,7 +685,11 @@ impl WordApp {
     /// so the chooser's type menu shows it. Also what Browse in WordCraft… asks again for a pending export.
     pub(crate) fn export_request(&self, ext: &str) -> PickRequest {
         let file_ext = crate::print_page::export_file_ext(ext).to_string();
-        let name = format!("{}.{}", self.title_stem(), file_ext);
+        let stem = self.title_stem();
+        let mut name = format!("{stem}.{file_ext}");
+        if self.session.path.as_deref().and_then(std::path::Path::file_name).and_then(|name| name.to_str()) == Some(name.as_str()) {
+            name = format!("{stem} copy.{file_ext}");
+        }
         let mut req = PickRequest::save("export").file_name(name).suggested_extension(file_ext.clone());
         if let Some(&(label, _)) = crate::print_page::EXPORT_FORMATS.iter().find(|&&(_, e)| e == ext) {
             req = req.filter(tl!(label), &[file_ext.as_str()]);
@@ -687,6 +707,12 @@ impl WordApp {
     }
 
     pub(crate) fn open_dialog(&mut self) {
+        if self.services.host_document.is_some() {
+            if let Err(error) = self.request_host_document("file.open", serde_json::json!({})) {
+                self.status(error);
+            }
+            return;
+        }
         let req = with_open_filters(PickRequest::open("document"), "document");
         let _ = self.ask_file(req, AfterPick::OpenDocument { document: self.session.document_id() });
     }
@@ -706,6 +732,28 @@ impl WordApp {
         }
     }
 
+    pub(crate) fn pick_picture_watermark(&mut self, scale: i64, fade: i64) -> Result<(), String> {
+        let req = with_open_filters(PickRequest::open("picture"), "picture");
+        let document = self.session.document_id();
+        match self.ask_file(req, AfterPick::PictureWatermark { document, scale, fade }) {
+            Asked::Busy => Err(tl!("A file dialog is already open.").into()),
+            Asked::Pending => Ok(()),
+            Asked::Done(result) => result.map(|_| ()),
+        }
+    }
+
+    fn apply_picture_watermark(&mut self, document: u64, params: Value) -> Result<Value, String> {
+        if !self.has_document() || self.session.document_id() != document {
+            return Err(tl!("The active document changed. Choose the picture again.").into());
+        }
+        let result = self.run("design.watermark", params);
+        match &result {
+            Ok(_) => self.status(tl!("Picture watermark applied.")),
+            Err(error) => self.status(error.clone()),
+        }
+        result
+    }
+
     /// Pick one or more font files to add (Add Font…).
     pub(crate) fn pick_font(&mut self) {
         let req = with_open_filters(PickRequest::open_many("font"), "font");
@@ -719,6 +767,14 @@ impl WordApp {
         } else {
             self.status(tl!("All system fonts are already available."));
         }
+    }
+}
+
+fn export_copy_params(ext: &str, path: String) -> Value {
+    if ext == crate::print_page::EXPORT_WORD_2003 {
+        json!({"path": path, "format": wordcraft_engine::cmd::file::FORMAT_WORD_2003})
+    } else {
+        json!({"path": path})
     }
 }
 

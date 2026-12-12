@@ -37,6 +37,25 @@ fn file_page(mut a: WordApp, page: &str) -> egui_kittest::Harness<'static, WordA
     harness(a, egui::vec2(1440.0, 900.0))
 }
 
+#[test]
+fn compact_file_shows_navigation_or_the_selected_page() {
+    let mut app = new_app();
+    app.run("ui.backstage", json!({"value": true, "page": "home"})).unwrap();
+    let mut h = harness(app, egui::vec2(411.0, 432.0));
+    h.get_by_label("Open").click();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.backstage_page, "open");
+    h.get_by_label("Browse…");
+    assert!(h.query_by_label("New").is_none());
+    h.get_by_label("Back").click();
+    h.run_steps(4);
+    h.get_by_label("Save As");
+    assert!(h.query_by_label("Browse…").is_none());
+    h.get_by_label("Back").click();
+    h.run_steps(4);
+    assert!(!h.state().ui.backstage);
+}
+
 /// A recent row by its file name. The framework names a row with its folder after the file name
 /// (`name` then the path), so a row is found by that prefix, not by the exact label.
 fn recent_row<'a>(h: &'a egui_kittest::Harness<'static, WordApp>, name: &'a str) -> Option<egui_kittest::Node<'a>> {
@@ -652,6 +671,46 @@ fn open_page_can_continue_the_pending_object_picker() {
     std::fs::remove_file(file).unwrap();
 }
 
+/// The hosted Browse button must ask for an account destination, just like F12.
+/// Merely testing file.saveAs bypasses the button's legacy file-dialog route.
+#[test]
+fn hosted_save_as_browse_uses_account_picker() {
+    use std::{cell::RefCell, rc::Rc};
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let received = requests.clone();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let host = craft::host::Host::builder(crate::APP).files(files.clone()).build();
+    let services = Services {
+        host_document: Some(Box::new(move |request| {
+            received.borrow_mut().push(request.clone());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut session = wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Keep this writing"));
+    session.path = Some("Documents/Original.docx".into());
+    session.run("text.insert", &json!({"text": "Unsaved edit. "})).unwrap();
+    let document = session.document_id().to_string();
+    let revision = session.rev().to_string();
+    let text = session.doc.plain_text(wordcraft_doc::StoryRef::Body);
+    let app = WordApp::new(session, services).with_host(Arc::new(host));
+    let mut h = file_page(app, "saveAs");
+    h.get_by_label("Browse…").click();
+    h.run_steps(4);
+    let requests = requests.borrow();
+    assert_eq!(requests.len(), 1, "Browse must request the host's account chooser");
+    let request = &requests[0];
+    assert_eq!(request.command, "file.saveAs");
+    assert_eq!(request.document, document);
+    assert_eq!(request.revision, revision);
+    assert_eq!(request.params, json!({}));
+    assert_eq!(files.requests().len(), 0, "no standalone picker or download before choosing an account path");
+    assert_eq!(h.state().session.path.as_deref(), Some(std::path::Path::new("Documents/Original.docx")));
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), text);
+    assert!(h.state().session.dirty);
+    assert!(h.state().ui.backstage, "the chooser has not confirmed a save");
+}
+
 /// #3535: File › Export offers WordCraft's own chooser as well, for its formats: the request
 /// asks for the fallback with the PDF type.
 #[test]
@@ -876,8 +935,7 @@ fn about_stays_at_the_bottom_of_a_side_menu_that_fits() {
     assert!(about.max.y <= 900.0, "About is inside the window: {about:?}");
     // The menu is as tall as the window, so its footer is at the window's foot, not under Options.
     assert!(about.max.y > 820.0, "About is at the foot of the window: {about:?}");
-    let discord = h.get_by_label("Discord community").rect();
-    assert!(discord.max.y <= about.min.y + 1.0, "the community link is above About: {discord:?} {about:?}");
+    assert!(h.query_by_label("Discord community").is_none());
     assert!((about.min.x - options.min.x).abs() < 1.0 && about.width() > 80.0, "About spans the menu: {about:?}");
     assert!((about.min.x - options.min.x).abs() < 1.0, "in the same column: {about:?} {options:?}");
 }

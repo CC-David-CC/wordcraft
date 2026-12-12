@@ -133,11 +133,13 @@ pub(super) fn view(row: &mut RibbonRow<'_>, app: &mut WordApp) {
         });
     });
     row.group(RibbonGroup::new("view.window", tl!("Window").to_string(), IconId::new("wordcraft.more").into()), |ui| {
-        Button::command(CommandRef::new("view.newWindow"))
-            .label(tl!("New\nWindow").to_string())
-            .icon(IconId::new("newWindow"))
-            .arrangement(Arrangement::Stacked)
-            .show(ui);
+        if app.services.host_document.is_none() {
+            Button::command(CommandRef::new("view.newWindow"))
+                .label(tl!("New\nWindow").to_string())
+                .icon(IconId::new("newWindow"))
+                .arrangement(Arrangement::Stacked)
+                .show(ui);
+        }
         Button::command(CommandRef::new("view.arrangeAll"))
             .label(tl!("Arrange\nAll").to_string())
             .icon(IconId::new("arrangeAll"))

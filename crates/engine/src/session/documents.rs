@@ -284,6 +284,7 @@ impl Session {
             ui_requests: _,
             read_aloud: _,
             prefs: _,
+            default_formatting: _,
             system_region: _,
             keymap: _,
             // Stamped with the document id and revision, so one cache serves every document.

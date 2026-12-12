@@ -12,6 +12,7 @@ use wordcraft_doc::{Pos, StoryRef};
 use crate::{Session, cmd};
 
 mod bidi;
+mod default_formatting;
 mod documents;
 mod find_apostrophes;
 mod find_refresh;
@@ -15919,6 +15920,21 @@ fn vertical_align_command_sets_justified() {
     }
 }
 
+#[test]
+fn compact_wrapping_preserves_the_paper_page_on_export_and_resize() {
+    let mut s = s();
+    run(&mut s, "text.insert", json!({"text": "A narrow editing window. ".repeat(40)}));
+    let paper_width = s.layout().pages[0].w;
+    let saved = serde_json::to_value(&s.view).unwrap();
+    s.view.compact_wrap = true;
+    s.view.web_width = paper_width / 2.0;
+    assert!(s.layout().pages[0].w < paper_width);
+    assert_eq!(s.export_layout().pages[0].w, paper_width);
+    assert_eq!(serde_json::to_value(&s.view).unwrap(), saved);
+    s.view.compact_wrap = false;
+    assert_eq!(s.layout().pages[0].w, paper_width);
+}
+
 /// #1876 review: only Web Layout wraps to the window's `web_width`. Draft and Outline keep a fixed
 /// 800 pt column, also after a visit to a wide Web Layout, and the window width is never serialized.
 #[test]
@@ -16441,6 +16457,37 @@ fn text_insert_marks_automatic_rewrites_as_transformed() {
     assert_eq!(text(&session), "Hello. ");
     run(&mut session, "edit.undo", json!({}));
     assert_eq!(text(&session), "Hello  ", "undo restores the spaces in one step");
+}
+
+#[test]
+fn shaded_style_set_preserves_contrast_through_theme_changes_and_docx() {
+    use wordcraft_doc::props::{Rgb, TextColor};
+    let mut s = s();
+    run(&mut s, "text.insert", json!({"text": "Visible shaded heading"}));
+    run(&mut s, "para.heading1", json!({}));
+    run(&mut s, "design.styleSet", json!({"name": "shaded"}));
+    let assert_contrast = |session: &Session, accent| {
+        let heading = session.doc.styles.get("Heading1").unwrap();
+        assert_eq!(heading.chr.color, Some(TextColor::Rgb(Rgb::WHITE)), "shaded text must stay white");
+        assert_eq!(heading.para.shading, Some(accent), "the background carries the theme accent");
+    };
+    let original = s.doc.settings.theme_colors[4];
+    assert_contrast(&s, original);
+    for (name, .., colors) in crate::cmd::design::THEMES {
+        run(&mut s, "design.themeColors", json!({"name": name}));
+        assert_contrast(&s, colors[0]);
+        let saved = crate::io::save_bytes("shaded.docx", &s.doc).unwrap();
+        let reopened = crate::io::open_bytes("shaded.docx", &saved).unwrap();
+        let heading = reopened.styles.get("Heading1").unwrap();
+        assert_eq!(heading.chr.color, Some(TextColor::Rgb(Rgb::WHITE)));
+        assert_eq!(heading.para.shading, Some(colors[0]));
+    }
+    run(&mut s, "edit.undo", json!({}));
+    let accent = s.doc.settings.theme_colors[4];
+    assert_contrast(&s, accent);
+    run(&mut s, "edit.redo", json!({}));
+    let accent = s.doc.settings.theme_colors[4];
+    assert_contrast(&s, accent);
 }
 
 #[test]

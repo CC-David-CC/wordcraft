@@ -34,6 +34,9 @@ impl RibbonPainterRelease {
 /// settings; engine commands answer for themselves; the interface commands that depend on state
 /// (Zotero, link text box, crop) say so; every other `ui.*` command is enabled.
 fn gate(app: &WordApp, id: &str) -> (bool, Option<&'static str>) {
+    if app.services.host_document.is_some() && id == "view.newWindow" {
+        return (false, Some("This host keeps one window for each editing document."));
+    }
     if !app.has_document() && !super::commands::works_without_document(id) {
         return (false, None);
     }

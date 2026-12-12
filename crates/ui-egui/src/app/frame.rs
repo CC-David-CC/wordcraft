@@ -64,10 +64,32 @@ impl WordApp {
     }
 
     /// Tell the host whether the document has unsaved changes ([`Services::on_dirty`]).
-    pub(super) fn report_dirty(&self) {
+    pub(super) fn report_dirty(&mut self) {
         if let Some(f) = &self.services.on_dirty {
-            f(self.session.dirty || panes::has_comment_drafts(self));
+            f(self.document_unsaved() || panes::has_comment_drafts(self));
         }
+        if self.services.on_document_state.is_some() {
+            let state = self.host_document_state();
+            if let Some(f) = &self.services.on_document_state {
+                f(&state);
+            }
+        }
+    }
+
+    /// Exact native revisions, including parked documents and pending saves.
+    pub fn host_document_state(&mut self) -> crate::HostDocumentState {
+        let documents = self
+            .session
+            .documents()
+            .into_iter()
+            .map(|document| {
+                let dirty = self.document_unsaved_by_id(document.id) || self.document_has_comment_drafts(document.id);
+                let pending_saves = self.saves_in_flight.iter().filter(|save| save.document == document.id).count();
+                let revision = self.session.with_document(document.id, |s| s.rev().to_string()).unwrap_or_default();
+                crate::HostDocument { id: document.id.to_string(), revision, dirty, pending_saves }
+            })
+            .collect();
+        crate::HostDocumentState { active: self.session.document_id().to_string(), documents }
     }
 
     /// Draw the window: the File page, the empty-window chrome, or the document window, as one
@@ -94,6 +116,8 @@ impl WordApp {
         let mode = self.screen_mode();
         let dropped = self.ribbon_dropped;
         let key = self.windows.window_key();
+        let compact = chrome::compact(ui);
+        self.session.view.compact_wrap = compact && !self.chrome.compact_paper;
         let ribbon_out = std::cell::RefCell::new(None);
         let shell = AppShell::new(key)
             .mode_set(ScreenModeSet::Document)
@@ -106,16 +130,20 @@ impl WordApp {
             // The ribbon is a tab strip over a group row: its slots are as tall as it is and stack it. A slot of the
             // default size is one options bar high and lays its content in one line, which put the groups beside the
             // tabs and collapsed every one of them.
-            .top(Slot::new("ribbonDrop").drops().size(SlotSize::Content), WordApp::ribbon_slot_version, |ui, _cx, app: &mut WordApp| {
-                if !stale(app) {
-                    let shown = ribbon::show(app, ui);
-                    // A measuring run lays out no tabs; when the real run then replays, keep the last real output.
-                    if !ui.is_sizing_pass() {
-                        *ribbon_out.borrow_mut() = Some(shown);
+            .top(
+                Slot::new("ribbonDrop").drops().size(SlotSize::Content).visible(!compact),
+                WordApp::ribbon_slot_version,
+                |ui, _cx, app: &mut WordApp| {
+                    if !stale(app) {
+                        let shown = ribbon::show(app, ui);
+                        // A measuring run lays out no tabs; when the real run then replays, keep the last real output.
+                        if !ui.is_sizing_pass() {
+                            *ribbon_out.borrow_mut() = Some(shown);
+                        }
                     }
-                }
-            })
-            .top(Slot::new("ribbon").size(SlotSize::Content), WordApp::ribbon_slot_version, |ui, _cx, app: &mut WordApp| {
+                },
+            )
+            .top(Slot::new("ribbon").size(SlotSize::Content).visible(!compact), WordApp::ribbon_slot_version, |ui, _cx, app: &mut WordApp| {
                 if !stale(app) {
                     let shown = ribbon::show(app, ui);
                     // A measuring run lays out no tabs; when the real run then replays, keep the last real output.

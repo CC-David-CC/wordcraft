@@ -131,9 +131,11 @@ pub(crate) fn close_all(app: &mut WordApp, ctx: &Context) {
 
 /// Opens the About dialog on `tab`. A second About while one is open opens nothing: the first keeps the input.
 pub(crate) fn open_about(app: &mut WordApp, tab: AboutTab) -> Option<DialogId> {
-    // PLAN: assumed `credits::about(tab: AboutTab) -> HostedAbout` (chrome-w12)
-    let about = crate::credits::about(tab);
-    let id = app.dialog_host.open_unless_open(about).ok()?;
+    let id = if app.services.host_save.is_some() {
+        app.dialog_host.open_unless_open(crate::credits::WorkspaceAbout(tab)).ok()?
+    } else {
+        app.dialog_host.open_unless_open(crate::credits::about(tab)).ok()?
+    };
     register(app, id, &[DialogHooks { prepare: None, settle: about_settle }]);
     Some(id)
 }
@@ -142,7 +144,11 @@ fn about_settle(app: &mut WordApp, ctx: &Context, id: DialogId) -> Settle {
     if let Some(url) = app.dialog_host.get_mut_by_id::<HostedAbout>(id).and_then(HostedAbout::take_link) {
         ctx.open_url(egui::OpenUrl::new_tab(url));
     }
-    if app.dialog_host.take_by_id::<HostedAbout>(id).is_some() { Settle::Done } else { Settle::Keep }
+    if app.dialog_host.take_by_id::<HostedAbout>(id).is_some() || app.dialog_host.take_by_id::<crate::credits::WorkspaceAbout>(id).is_some() {
+        Settle::Done
+    } else {
+        Settle::Keep
+    }
 }
 
 /// What the form's body asks the app for in a pass; `settle` answers each.

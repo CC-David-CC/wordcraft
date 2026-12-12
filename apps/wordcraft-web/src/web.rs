@@ -2,23 +2,25 @@
 //! unsaved-changes guard and the eframe web runner.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use craft::automation::control::ControlChannel;
 use craft::host::{Files, Host, Wake};
 use craft::platform::appearance::SystemReader;
 use craft::platform::browser_files::BrowserFiles;
-use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard, Flavor, LateOffers, TEXT};
+use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard, Flavor, HTML, RTF, TEXT};
 use craft::platform::open::{DroppedFile, FileIntake, IntakeSender};
 use craft::print::spool::Spool;
 use craft::settings::SharedSettings;
 use craft::ui::InstallSpec;
 use craft::ui::shell::embed;
 use craft::window::system::NoWindows;
+use serde_json::{Value, json};
 use wasm_bindgen::JsCast as _;
-use wordcraft_engine::Session;
-use wordcraft_ui_egui::prefs::Prefs;
+use wordcraft_engine::{Selection, Session};
 use wordcraft_ui_egui::{Services, WordApp};
 
 mod font_store;
@@ -45,10 +47,18 @@ pub fn start() {
         let app_bridge = bridge.clone();
         let dirty = Rc::new(Cell::new(false));
         let mut options = eframe::WebOptions::default();
-        if query().contains("webgl")
-            && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
-        {
-            create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
+            if query().contains("webgl") {
+                create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+            }
+            let device_descriptor = create.device_descriptor.clone();
+            create.device_descriptor = Arc::new(move |adapter| {
+                let mut descriptor = device_descriptor(adapter);
+                let texture_limit = adapter.limits().max_texture_dimension_2d;
+                let requested_size = &mut descriptor.required_limits.max_texture_dimension_2d;
+                *requested_size = (*requested_size).min(texture_limit);
+                descriptor
+            });
         }
         let result = eframe::WebRunner::new()
             .start(
@@ -59,19 +69,19 @@ pub fn start() {
                         log::info!("wordcraft-web: wgpu backend {:?}", rs.adapter.get_info().backend);
                     }
                     let ctx = cc.egui_ctx.clone();
-                    // Fonts the user added on an earlier visit (#582); the app notices them arrive.
-                    font_store::load_all(ctx.clone());
-
-                    // The clipboard: the browser's paste event feeds it; a late paste (a picture read
-                    // asynchronously) arrives through `late_offers`. The pass clock counts frames, so a late
-                    // offer is readable in every pass of its frame.
+                    // The clipboard bridge writes text to the browser. Document paste is handled
+                    // separately so the same browser event can't insert the content twice.
                     let frame_ctx = ctx.clone();
                     let copy_ctx = ctx.clone();
                     let event_clipboard = EventClipboard::new(move || frame_ctx.cumulative_frame_nr(), move |flavors| copy_out(&copy_ctx, flavors))
                         .with_wake(waker(&ctx));
-                    let late_offers = event_clipboard.late_offers();
-                    if let Err(e) = listen_for_pasted_pictures(late_offers) {
-                        log::error!("pasting pictures is unavailable: {e}");
+                    let document_paste_target = Rc::new(Cell::new(false));
+                    let pending_clipboard = Rc::new(RefCell::new(VecDeque::new()));
+                    if let Err(e) = listen_for_paste(document_paste_target.clone(), pending_clipboard.clone(), ctx.clone()) {
+                        log::error!("browser clipboard paste is unavailable: {e}");
+                    }
+                    if let Err(e) = route_document_keys(document_paste_target.clone()) {
+                        log::error!("browser shortcut routing is unavailable: {e}");
                     }
 
                     // The browser's locale picks the new document's paper, the units and the
@@ -79,7 +89,9 @@ pub fn start() {
                     let region = wordcraft_ui_egui::i18n::system_region();
 
                     // The stored interface language picks the fonts' script coverage, so the settings open first.
-                    let (settings, report) = crate::prefs::open();
+                    let hosted = app_bridge.is_some() && query_param("documentHost").as_deref() == Some("1");
+                    let profile = query_param("hostProfile");
+                    let (settings, report) = crate::prefs::open(hosted, profile.as_deref());
                     if report.has_problems() {
                         log::warn!("preferences: {report:?}");
                     }
@@ -99,8 +111,11 @@ pub fn start() {
                     {
                         log::error!("no unsaved-changes guard: {e}");
                     }
-                    let files: Arc<dyn Files> =
-                        if app_bridge.is_some() { Arc::new(crate::host::HostedFiles::new(browser.clone())) } else { browser.clone() };
+                    let hosted_files = app_bridge.as_ref().map(|_| Arc::new(crate::host::HostedFiles::new(browser.clone())));
+                    let files: Arc<dyn Files> = match &hosted_files {
+                        Some(files) => files.clone(),
+                        None => browser.clone(),
+                    };
 
                     let host = Arc::new(
                         Host::builder(wordcraft_ui_egui::APP)
@@ -119,15 +134,17 @@ pub fn start() {
                     let doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::doc::Document::new() };
                     let mut session = Session::new(doc);
                     session.system_region = region;
-                    session.normal_store = Some(std::sync::Arc::new(NormalStore));
+                    if let Some(key) = crate::prefs::normal_key(hosted, profile.as_deref()) {
+                        session.normal_store = Some(std::sync::Arc::new(NormalStore(key)));
+                    }
                     let messages = Rc::new(RefCell::new(Vec::new()));
-                    let mut services = services(&host, ctx.clone(), dirty, messages.clone(), intake);
-                    if let Some(bridge) = &app_bridge {
-                        bridge.connect(&mut services, sender.clone());
+                    let mut services = services(ctx.clone(), dirty, messages.clone(), intake);
+                    font_store::connect(&mut services, crate::prefs::font_database_key(hosted, profile.as_deref()), ctx.clone());
+                    if let (Some(bridge), Some(files)) = (&app_bridge, hosted_files) {
+                        bridge.connect(&mut services, sender.clone(), ctx.clone(), files);
                     }
                     let requests = crate::api::install(ctx.clone());
-                    let mut app =
-                        WordApp::new(session, services).with_host(host).with_settings(settings.clone()).with_control(ControlChannel::new(requests));
+                    let mut app = WordApp::new(session, services).with_host(host).with_settings(settings).with_control(ControlChannel::new(requests));
                     app.autosave = false;
                     app.tell_about_font_downloads();
                     // The first blank document, like every other: the Normal template's formatting
@@ -141,17 +158,12 @@ pub fn start() {
                     if !sample {
                         app.start_screen();
                     }
-                    // The host's name for the user signs this visit's work, but isn't stored as the
-                    // browser's own preference, which a visit outside the host would restore.
-                    let mut author = None;
                     if app_bridge.is_some()
                         && let Some(name) = query_param("author")
                     {
-                        let own = app.session.author.clone();
                         crate::host::Bridge::set_author(&mut app, &name);
-                        author = crate::prefs::HostAuthor::new(&app.session.author, &own);
                     }
-                    Ok(Box::new(WebShell { app, sender, messages, settings, author }))
+                    Ok(Box::new(WebShell { app, sender, messages, document_paste_target, pending_clipboard, pending_pictures: None }))
                 }),
             )
             .await;
@@ -198,25 +210,82 @@ struct WebShell {
     app: WordApp,
     sender: IntakeSender,
     messages: Rc<RefCell<Vec<String>>>,
-    settings: SharedSettings<Prefs>,
-    /// Set when a host page named the user: its name is not kept in the stored preferences.
-    author: Option<crate::prefs::HostAuthor>,
+    document_paste_target: Rc<Cell<bool>>,
+    pending_clipboard: Rc<RefCell<VecDeque<BrowserPaste>>>,
+    pending_pictures: Option<PendingPictures>,
+}
+
+struct BrowserPaste {
+    text: Option<Value>,
+    pictures: Vec<web_sys::File>,
+}
+
+struct PendingPictures {
+    document: u64,
+    revision: u64,
+    selection: Selection,
+    result: Receiver<Vec<Vec<u8>>>,
+}
+
+impl WebShell {
+    /// Process each browser paste in order. Keep pictures at their original edit target if
+    /// reading the browser's files takes longer than a frame.
+    fn paste_document_clipboard(&mut self, ctx: &egui::Context) {
+        if let Some(pending) = self.pending_pictures.as_ref() {
+            let pictures = match pending.result.try_recv() {
+                Ok(pictures) => pictures,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Vec::new(),
+            };
+            if self.app.session.document_id() == pending.document
+                && self.app.session.rev() == pending.revision
+                && self.app.session.sel == pending.selection
+            {
+                self.app.paste_browser_pictures(ctx, pictures);
+            }
+            self.pending_pictures = None;
+        }
+        while let Some(paste) = self.pending_clipboard.borrow_mut().pop_front() {
+            if !self.app.document_is_paste_target(ctx) {
+                continue;
+            }
+            if paste.text.is_some_and(|text| self.app.paste_browser_text(ctx, text)) || paste.pictures.is_empty() {
+                continue;
+            }
+            let (send, result) = mpsc::channel();
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let mut pictures = Vec::new();
+                for picture in paste.pictures {
+                    match wasm_bindgen_futures::JsFuture::from(picture.array_buffer()).await {
+                        Ok(buffer) => pictures.push(js_sys::Uint8Array::new(&buffer).to_vec()),
+                        Err(e) => log::error!("couldn't read the pasted picture: {e:?}"),
+                    }
+                }
+                let _ = send.send(pictures);
+                ctx.request_repaint();
+            });
+            self.pending_pictures = Some(PendingPictures {
+                document: self.app.session.document_id(),
+                revision: self.app.session.rev(),
+                selection: self.app.session.sel.clone(),
+                result,
+            });
+            return;
+        }
+    }
 }
 
 impl eframe::App for WebShell {
-    /// Runs one browser frame: forwards queued host messages to the status bar, advances the app,
-    /// then ticks the settings store, which writes changed preferences to browser storage at once
-    /// (a reload or closed tab never runs an exit path). The browser has no window-close path.
+    /// Forwards queued host messages and clipboard events before advancing the app.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let msgs = std::mem::take(&mut *self.messages.borrow_mut());
         for msg in msgs {
             self.app.status(msg);
         }
+        self.paste_document_clipboard(ctx);
+        self.app.poll_browser_paste();
         self.app.logic(ctx);
-        if let Some(author) = &self.author {
-            author.keep_own_author(&self.settings);
-        }
-        self.settings.lock().tick(web_time::Instant::now());
     }
 
     /// Takes the browser's dropped files once per frame, before any pass, and spawns asynchronous
@@ -242,67 +311,166 @@ impl eframe::App for WebShell {
     /// Draws the app.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // No `embed::before_ui`: it fits and routes a native window, and the page's canvas is neither.
+        // A minimized WebOS iframe has a zero-size viewport. Its layout cannot
+        // place the caret, but logic must keep servicing pending host requests.
+        if !ui.ctx().input(|input| input.viewport_rect().is_positive()) {
+            self.document_paste_target.set(false);
+            return;
+        }
         self.app.ui(ui);
+        self.document_paste_target.set(self.app.document_is_paste_target(ui.ctx()));
     }
 }
 
-/// Largest picture pasted from the browser's clipboard (as `insert.picture` allows).
+/// Total encoded picture bytes accepted from one browser clipboard event.
 const MAX_PASTED_BYTES: f64 = (200u32 << 20) as f64;
 /// Most pictures one paste inserts.
 const MAX_PASTED_PICTURES: u32 = 20;
 
-/// Pasting a picture (#45): eframe's paste handler only reads text, so a clipboard holding just
-/// pictures (a screenshot, a browser's Copy Image) is read here and offered to the clipboard as a
-/// late paste; the app inserts it only when the page is the edit target (#1349). A clipboard with
-/// text is left to eframe.
-fn listen_for_pasted_pictures(late: LateOffers) -> Result<(), String> {
+/// Keep browser Find and zoom from taking focus during document commands.
+fn route_document_keys(document_editing: Rc<Cell<bool>>) -> Result<(), String> {
     let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let late = Rc::new(late);
-    let on_paste = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
-        // The target is always eframe's hidden text input while the page has focus; the app decides (#1349).
-        let Some(data) = e.clipboard_data() else { return };
-        if !data.get_data("text").unwrap_or_default().is_empty() {
+    let keydown = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+        if !document_editing.get() || event.alt_key() {
             return;
         }
-        let Some(files) = data.files() else { return };
-        for i in 0..files.length().min(MAX_PASTED_PICTURES) {
-            let Some(file) = files.get(i) else { continue };
-            if !file.type_().starts_with("image/") {
-                continue;
-            }
-            if file.size() > MAX_PASTED_BYTES {
-                log::warn!("pasted picture is larger than 200 MB; not inserted");
-                continue;
-            }
-            let late = late.clone();
-            let mime = file.type_();
-            wasm_bindgen_futures::spawn_local(async move {
-                match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                    Ok(buf) => {
-                        let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                        late.offer(vec![Flavor::new(mime, bytes)]);
-                    }
-                    Err(e) => log::error!("couldn't read the pasted picture: {e:?}"),
-                }
-            });
+        let key = event.key();
+        let command = event.ctrl_key() || event.meta_key();
+        let document_find = !event.shift_key() && key.eq_ignore_ascii_case("f");
+        if command && (matches!(key.as_str(), "=" | "+") || document_find) {
+            event.prevent_default();
+        } else if (command && !event.shift_key() && key.eq_ignore_ascii_case("v")) || (!command && event.shift_key() && key == "Insert") {
+            // The browser's native paste event supplies the payload. The key press itself must
+            // never dispatch an additional WordCraft paste.
+            event.stop_immediate_propagation();
         }
     });
-    document.add_event_listener_with_callback("paste", on_paste.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
+    document.add_event_listener_with_callback_and_bool("keydown", keydown.as_ref().unchecked_ref(), true).map_err(|e| format!("{e:?}"))?;
+    keydown.forget();
+    Ok(())
+}
+
+/// Capture the browser's alternate paste representations while the event exposes them.
+/// Other fields still use eframe's ordinary paste event.
+fn listen_for_paste(
+    document_paste_target: Rc<Cell<bool>>,
+    pending_clipboard: Rc<RefCell<VecDeque<BrowserPaste>>>,
+    ctx: egui::Context,
+) -> Result<(), String> {
+    let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+    let on_paste = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
+        let Some(data) = e.clipboard_data() else { return };
+        if !document_paste_target.get() {
+            // eframe handles paste into a focused dialog or other text input.
+            return;
+        }
+        let mut fields: serde_json::Map<_, _> = [(TEXT, "text"), (HTML, "html"), (RTF, "rtf")]
+            .into_iter()
+            .filter_map(|(mime, field)| {
+                let value = data.get_data(mime).ok()?;
+                (!value.is_empty() && value.len() <= wordcraft_engine::cmd::paste::MAX_PASTE_BYTES)
+                    .then(|| (String::from(field), Value::String(value)))
+            })
+            .collect();
+        let text = (!fields.is_empty()).then(|| {
+            fields.insert("privateClipboard".into(), json!(false));
+            Value::Object(fields)
+        });
+        let mut pictures = Vec::new();
+        let mut remaining = MAX_PASTED_BYTES;
+        if let Some(files) = data.files() {
+            for i in 0..files.length().min(MAX_PASTED_PICTURES) {
+                let Some(file) = files.get(i) else { continue };
+                if file.type_().starts_with("image/") && file.size() > 0.0 && file.size() <= remaining {
+                    remaining -= file.size();
+                    pictures.push(file);
+                }
+            }
+        }
+        if text.is_none() && pictures.is_empty() {
+            return;
+        }
+        e.prevent_default();
+        e.stop_immediate_propagation();
+        let mut pending = pending_clipboard.borrow_mut();
+        if pending.len() < 4 {
+            pending.push_back(BrowserPaste { text, pictures });
+            ctx.request_repaint();
+        }
+    });
+    document.add_event_listener_with_callback_and_bool("paste", on_paste.as_ref().unchecked_ref(), true).map_err(|e| format!("{e:?}"))?;
     // The listener lives as long as the page.
     on_paste.forget();
     Ok(())
 }
 
+/// Read only the supported text formats and cap bytes before copying clipboard data into Wasm.
+async fn read_browser_clipboard(text_only: bool) -> Result<Value, String> {
+    use wasm_bindgen_futures::JsFuture;
+    use wordcraft_engine::cmd::paste::MAX_PASTE_BYTES;
+
+    let unavailable = || "Clipboard access is unavailable. Use Ctrl+V or Command+V to paste.".to_string();
+    let empty = || "The clipboard has no supported text. Use Ctrl+V or Command+V to paste other supported content.".to_string();
+    let clipboard = web_sys::window().ok_or_else(unavailable)?.navigator().clipboard();
+    let has_method = |method: &str| js_sys::Reflect::get(&clipboard, &method.into()).is_ok_and(|value| value.is_function());
+    if text_only || !has_method("read") {
+        if !has_method("readText") {
+            return Err(unavailable());
+        }
+        let text = JsFuture::from(clipboard.read_text()).await.map_err(|_| unavailable())?.as_string().ok_or_else(empty)?;
+        if text.len() > MAX_PASTE_BYTES {
+            return Err("Clipboard text is too large to paste.".into());
+        }
+        return if text.is_empty() { Err(empty()) } else { Ok(json!({"text": text, "privateClipboard": false})) };
+    }
+
+    let items: js_sys::Array = JsFuture::from(clipboard.read()).await.map_err(|_| unavailable())?.unchecked_into();
+    let mut oversized = false;
+    for item in items.iter().take(4) {
+        let item: web_sys::ClipboardItem = item.unchecked_into();
+        let types = item.types();
+        let mut fields = serde_json::Map::new();
+        for (mime, field) in [(TEXT, "text"), (HTML, "html"), (RTF, "rtf")] {
+            if !types.includes(&mime.into(), 0) {
+                continue;
+            }
+            let Ok(data) = JsFuture::from(item.get_type(mime)).await else { continue };
+            let blob: web_sys::Blob = data.unchecked_into();
+            if blob.size() > MAX_PASTE_BYTES as f64 {
+                oversized = true;
+                continue;
+            }
+            if let Some(text) = JsFuture::from(blob.text()).await.ok().and_then(|value| value.as_string()).filter(|text| !text.is_empty()) {
+                fields.insert(field.into(), Value::String(text));
+            }
+        }
+        if !fields.is_empty() {
+            fields.insert("privateClipboard".into(), Value::Bool(false));
+            return Ok(Value::Object(fields));
+        }
+    }
+    if oversized { Err("Clipboard text is too large to paste.".into()) } else { Err(empty()) }
+}
+
 /// `dirty` is the flag the `beforeunload` guard reads ([`guard_unload`]).
-fn services(host: &Host, ctx: egui::Context, dirty: Rc<Cell<bool>>, messages: Rc<RefCell<Vec<String>>>, intake: FileIntake) -> Services {
+fn services(ctx: egui::Context, dirty: Rc<Cell<bool>>, messages: Rc<RefCell<Vec<String>>>, intake: FileIntake) -> Services {
+    let print_ctx = ctx.clone();
+    let clipboard_ctx = ctx.clone();
     let font_ctx = ctx;
     let font_messages = messages;
     Services {
-        print: Some(Spool::new(host.jobs_shared().clone())),
+        read_browser_clipboard: Some(Box::new(move |text_only| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let clipboard_ctx = clipboard_ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = send.send(read_browser_clipboard(text_only).await);
+                clipboard_ctx.request_repaint();
+            });
+            receive
+        })),
+        print_async: Some(Box::new(move |bytes| print_pdf(bytes, print_ctx.clone()))),
         intake: Some(intake),
         on_dirty: Some(Box::new(move |d| dirty.set(d))),
-        store_font: Some(Box::new(font_store::store)),
-        forget_font: Some(Box::new(font_store::forget)),
         load_system_fonts: Some(Box::new(move || {
             load_system_fonts(font_ctx.clone(), font_messages.clone());
         })),
@@ -431,17 +599,13 @@ fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-/// The `localStorage` key of the Normal template (#4237): the `Normal.dotx` bytes, base64.
-const NORMAL_KEY: &str = "wordcraft.normal";
-
-/// The Normal template in `localStorage` under [`NORMAL_KEY`], apart from the preferences so a
-/// damaged or oversized template never costs them. `localStorage` writes a value whole.
-struct NormalStore;
+/// Profile-specific Normal template bytes, base64 encoded independently of preferences.
+struct NormalStore(String);
 
 impl wordcraft_engine::normal_template::NormalStore for NormalStore {
     fn load(&self) -> Result<Option<Vec<u8>>, String> {
         let Some(store) = local_storage() else { return Ok(None) };
-        let Some(text) = store.get_item(NORMAL_KEY).map_err(|e| format!("{e:?}"))? else { return Ok(None) };
+        let Some(text) = store.get_item(&self.0).map_err(|e| format!("{e:?}"))? else { return Ok(None) };
         // Base64 is 4 bytes for every 3.
         if text.len() / 4 * 3 > wordcraft_engine::normal_template::MAX_TEMPLATE_BYTES {
             return Err("the stored Normal template is too large".into());
@@ -453,11 +617,113 @@ impl wordcraft_engine::normal_template::NormalStore for NormalStore {
 
     fn save(&self, bytes: &[u8]) -> Result<(), String> {
         let store = local_storage().ok_or("browser storage is unavailable")?;
-        store.set_item(NORMAL_KEY, &wordcraft_engine::cmd::insert::base64_encode(bytes)).map_err(|e| format!("browser storage refused it: {e:?}"))
+        store.set_item(&self.0, &wordcraft_engine::cmd::insert::base64_encode(bytes)).map_err(|e| format!("browser storage refused it: {e:?}"))
     }
 
     fn reset(&self) -> Result<(), String> {
         let store = local_storage().ok_or("browser storage is unavailable")?;
-        store.remove_item(NORMAL_KEY).map_err(|e| format!("{e:?}"))
+        store.remove_item(&self.0).map_err(|e| format!("{e:?}"))
     }
+}
+
+/// The hidden iframe the last print loaded its PDF into.
+const PRINT_FRAME_ID: &str = "wordcraft-print-frame";
+
+/// Opens `bytes` (a PDF) as an object URL in a hidden iframe and calls the
+/// iframe's own `print()` once it has finished loading — this is the
+/// standard way to drive the browser's native print dialog on a PDF without
+/// a download or a popup window the browser might block. The previous
+/// print's iframe and object URL are removed first, so only one copy of the
+/// document's PDF stays in the page (the last one may still be printing).
+fn print_pdf(bytes: &[u8], ctx: egui::Context) -> Result<std::sync::mpsc::Receiver<Result<String, String>>, String> {
+    // JsValue's Debug representation includes the whole JavaScript/WASM stack.
+    // Show a bounded browser message so a print failure leaves the controls usable.
+    let js = |e: wasm_bindgen::JsValue| {
+        let message = js_sys::Reflect::get(&e, &wasm_bindgen::JsValue::from_str("message"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .or_else(|| e.as_string())
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| "The browser could not open the PDF print dialog.".to_string());
+        message.chars().take(512).collect::<String>()
+    };
+    let window = web_sys::window().ok_or("no window")?;
+    let document = window.document().ok_or("no document")?;
+    let body = document.body().ok_or("no body")?;
+
+    if let Some(old) = document.get_element_by_id(PRINT_FRAME_ID) {
+        if let Ok(frame) = old.clone().dyn_into::<web_sys::HtmlIFrameElement>() {
+            let src = frame.src();
+            if src.starts_with("blob:") {
+                web_sys::Url::revoke_object_url(&src).ok();
+            }
+        }
+        old.remove();
+    }
+
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("application/pdf");
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js)?;
+
+    let iframe: web_sys::HtmlIFrameElement =
+        match document.create_element("iframe").map_err(js).and_then(|e| e.dyn_into().map_err(|_| "not an iframe".to_string())) {
+            Ok(f) => f,
+            Err(e) => {
+                web_sys::Url::revoke_object_url(&url).ok();
+                return Err(e);
+            }
+        };
+    iframe.set_id(PRINT_FRAME_ID);
+    if let Err(e) = iframe.style().set_property("display", "none").map_err(js) {
+        web_sys::Url::revoke_object_url(&url).ok();
+        return Err(e);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reply = Rc::new(Cell::new(Some(tx)));
+
+    // Both a blocked PDF navigation and a thrown print() must reach the UI. The
+    // timeout also covers browsers that never emit load for a blocked PDF frame.
+    let load_reply = reply.clone();
+    let load_ctx = ctx.clone();
+    let iframe_for_load = iframe.clone();
+    let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
+        iframe_for_load.set_onload(None);
+        let Some(tx) = load_reply.take() else { return };
+        let result = iframe_for_load
+            .content_window()
+            .ok_or_else(|| "the PDF print frame has no window".to_string())
+            .and_then(|w| w.print().map_err(js))
+            .map(|()| String::new());
+        let _ = tx.send(result);
+        load_ctx.request_repaint();
+    });
+    iframe.set_onload(Some(on_load.unchecked_ref()));
+    let timeout_frame = iframe.clone();
+    let timeout_url = url.clone();
+    let timeout = wasm_bindgen::closure::Closure::once_into_js(move || {
+        if let Some(tx) = reply.take() {
+            // A timeout must not open a surprise dialog when a late load arrives.
+            timeout_frame.set_onload(None);
+            timeout_frame.remove();
+            web_sys::Url::revoke_object_url(&timeout_url).ok();
+            let _ = tx.send(Err("The PDF print frame did not load. Check browser permissions and the site's frame policy.".into()));
+            ctx.request_repaint();
+        }
+    });
+    // Register before attaching: the initial about:blank load is not our PDF.
+    if let Err(e) = window.set_timeout_with_callback_and_timeout_and_arguments_0(timeout.unchecked_ref(), 25_000).map_err(js) {
+        iframe.set_onload(None);
+        web_sys::Url::revoke_object_url(&url).ok();
+        return Err(e);
+    }
+    iframe.set_src(&url);
+    if let Err(e) = body.append_child(&iframe).map_err(js) {
+        iframe.set_onload(None);
+        iframe.remove();
+        web_sys::Url::revoke_object_url(&url).ok();
+        return Err(e);
+    }
+    Ok(rx)
 }

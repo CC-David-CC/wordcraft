@@ -69,17 +69,75 @@ impl WordApp {
         }
     }
 
+    /// Whether a browser clipboard event should be given to the document instead of a native field.
+    #[cfg(target_arch = "wasm32")]
+    pub fn document_is_paste_target(&self, ctx: &egui::Context) -> bool {
+        !self.keytips_active && !self.session.view.read_mode && paste_target(self.canvas.focused(ctx), self.ui.backstage, self.modal_open())
+    }
+
+    /// Try the browser's text and markup. A remote image tag can describe a clipboard
+    /// picture without carrying its bytes. Return whether there was content to insert.
+    #[cfg(target_arch = "wasm32")]
+    pub fn paste_browser_text(&mut self, ctx: &egui::Context, content: Value) -> bool {
+        if !self.document_is_paste_target(ctx) {
+            return false;
+        }
+        if self.session.math.is_some() {
+            return content.get("text").and_then(Value::as_str).is_some_and(|text| self.run("equation.type", json!({"text": text})).is_ok());
+        }
+        self.run("edit.paste", content).is_ok()
+    }
+
+    /// Insert the encoded picture files using the same command as Insert Pictures.
+    #[cfg(target_arch = "wasm32")]
+    pub fn paste_browser_pictures(&mut self, ctx: &egui::Context, pictures: Vec<Vec<u8>>) {
+        if !self.document_is_paste_target(ctx) || self.session.math.is_some() {
+            return;
+        }
+        let mut pictures = pictures.into_iter().peekable();
+        while let Some(bytes) = pictures.next() {
+            let data = wordcraft_engine::cmd::insert::base64_encode(&bytes);
+            let placed = self.run("insert.picture", json!({"data": data}));
+            if let Err(error) = &placed {
+                self.status(error.clone());
+            }
+            if pictures.peek().is_some() {
+                self.caret_after_placed_picture(Self::placed_in_text(&placed));
+            }
+        }
+    }
+
     /// A paste the host delivered as an event (the browser's): run Paste once when the page is the
     /// edit target, otherwise leave it so the focused field's own paste applies (a text field
     /// ignores a picture). `arrived` holds in every pass of the frame, so this runs once per
     /// frame, from `frame_input`.
     pub(crate) fn paste_arrived(&mut self, ctx: &egui::Context) {
-        if !ClipboardHandle::of(ctx).arrived() {
+        let clipboard = ClipboardHandle::of(ctx);
+        if !clipboard.arrived() {
             return;
         }
         if std::mem::take(&mut self.canvas.ignore_next_paste) {
             self.canvas.paste_wait_since = None;
             return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if !self.document_is_paste_target(ctx) || clipboard.formats().is_empty() {
+                return;
+            }
+            // The installed clipboard exposes the same offer to every logic pass of its frame.
+            // A document paste consumes it once, even when eframe revisits that frame.
+            let id = egui::Id::unique("wordcraft-pasted-frame");
+            let frame = ctx.cumulative_frame_nr();
+            if !ctx.data_mut(|data| {
+                if data.get_temp::<u64>(id) == Some(frame) {
+                    return false;
+                }
+                data.insert_temp(id, frame);
+                true
+            }) {
+                return;
+            }
         }
         // PLAN(canvas-w9): cv.A10 `CanvasState::focused(&self, &egui::Context) -> bool`
         if paste_target(self.canvas.focused(ctx), self.ui.backstage, self.modal_open()) {

@@ -10,6 +10,24 @@ use craft::ui::display::Divider;
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::MenuItem;
 
+/// Theme font choices must resolve to real available families. Preserve installed heading/body
+/// pairs, and offer the available families themselves so the web menu is useful without Office
+/// or platform fonts. The native font database also includes account-uploaded fonts.
+pub(super) fn font_choices(app: &mut WordApp) -> Vec<(String, String, String)> {
+    let db = wordcraft_fonts::FontDb::global();
+    let mut choices = Vec::new();
+    for (name, heading, body, _) in wordcraft_engine::cmd::design::THEMES {
+        if db.has_family(heading) && db.has_family(body) {
+            choices.push((format!("{}: {heading} / {body}", crate::tl!(name)), (*heading).into(), (*body).into()));
+        }
+    }
+    for shown in app.previews.families() {
+        let stored = app.previews.font_stored(&shown);
+        choices.push((shown, stored.clone(), stored));
+    }
+    choices
+}
+
 pub(super) fn design(row: &mut RibbonRow<'_>, app: &mut WordApp) {
     row.group(RibbonGroup::new("Themes", crate::tl!("Themes"), IconId::new("themes").into()), |ui| {
         menu_button(
@@ -44,10 +62,13 @@ pub(super) fn design(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                 crate::tl!("Theme Fonts"),
                 Some("design.themeFonts"),
                 |ui, _| {
-                    for (name, h, b, _) in wordcraft_engine::cmd::design::THEMES {
-                        let label = format!("{}: {h} / {b}", crate::tl!(name));
-                        MenuItem::command(CommandRef::with_params("design.themeFonts", json!({"heading": h, "body": b}))).label(label).show(ui);
-                    }
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for (label, heading, body) in font_choices(app) {
+                            MenuItem::command(CommandRef::with_params("design.themeFonts", json!({"heading": heading, "body": body})))
+                                .label(label)
+                                .show(ui);
+                        }
+                    });
                 },
             );
         });

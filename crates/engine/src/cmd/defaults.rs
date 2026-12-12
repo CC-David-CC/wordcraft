@@ -198,6 +198,10 @@ impl Session {
         if let Some(t) = load_template(self) {
             apply_guarded(self, &mut d, |d| nt::apply_to_blank(d, &t));
         }
+        // WebOS delivers an account's validated design separately. Never apply it to imports.
+        if let Some(defaults) = &self.default_formatting {
+            defaults.apply(&mut d);
+        }
         if let Some(lang) = self.prefs.default_language.as_ref().or(self.editing_lang.as_ref()) {
             Arc::make_mut(&mut d.styles).default_chr.lang = Some(lang.clone());
         }

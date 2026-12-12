@@ -436,13 +436,27 @@ impl WordApp {
             }
             // A download the browser accepted is a finished save too: the page holds no file of it.
             if matches!(picked, Picked::Paths(_) | Picked::Saved { .. } | Picked::Downloaded(_)) {
-                log::info!("saved {} through the save picker", save.name);
+                log::info!("confirmed save of {}", save.name);
+                if save.document == current && self.ui.backstage && save.backstage_page.as_ref() == Some(&self.ui.backstage_page) {
+                    self.ui.backstage = false;
+                    if let Some(ctx) = self.ctx.clone() {
+                        self.canvas.focus_page(&ctx);
+                    }
+                }
                 // The page now holds the document as that file (a hosted Save As or first Save, S-L159):
                 // the next Save goes back to it. A download names nothing the app could reopen.
                 if save.marked_saved
                     && picked.records_file()
                     && let Some(path) = picked.first_path()
+                    && (!save.hosted || self.confirmed_host_paths.get(&save.document).is_none_or(|last| ticket.0 > *last))
                 {
+                    if save.hosted {
+                        self.confirmed_host_paths.insert(save.document, ticket.0);
+                        let recent = path.to_string_lossy().into_owned();
+                        self.ui.recent.retain(|item| item != &recent);
+                        self.ui.recent.insert(0, recent);
+                        self.ui.recent.truncate(crate::MAX_RECENT);
+                    }
                     if save.document == current {
                         self.session.path = Some(path);
                     } else {
@@ -652,16 +666,21 @@ impl WordApp {
     /// the desktop app writes it, except an import-only Word 97–2003 file (#2445).
     pub(super) fn web_save_name(&self, id: &str) -> String {
         match id {
-            "file.exportPdf" => return format!("{}.pdf", self.title_stem()),
+            "file.exportPdf" | "file.printPdf" => return format!("{}.pdf", self.title_stem()),
             "file.exportPng" => return format!("{}.png", self.title_stem()),
             _ => {}
         }
         if id == "file.save"
             && self.browser_saves()
             && !self.legacy_word_path()
-            && let Some(name) = self.session.path.as_ref().and_then(|p| p.file_name())
+            && let Some(path) = self.session.path.as_ref()
         {
-            return name.to_string_lossy().to_string();
+            if self.services.host_document.is_some() {
+                return path.to_string_lossy().to_string();
+            }
+            if let Some(name) = path.file_name() {
+                return name.to_string_lossy().to_string();
+            }
         }
         self.default_save_name()
     }
@@ -695,12 +714,16 @@ impl WordApp {
         else {
             return;
         };
-        let text = printing::feedback(&message, |label| i18n::t(label).to_owned());
+        let text = printing::app_feedback(self, &message);
         self.status(text);
         // Word returns to the document once a print job is away, the same as after Save; a
         // failure stays on the Print page so the error (and the settings to fix it) are visible
         // (#3210: the Print page used to stay up after a successful submission).
-        if matches!(message, printing::Feedback::Submitted(_)) && self.ui.backstage && self.ui.backstage_page == "print" {
+        if matches!(message, printing::Feedback::Submitted(_))
+            && self.print_document == Some(self.session.document_id())
+            && self.ui.backstage
+            && self.ui.backstage_page == "print"
+        {
             self.ui.backstage = false;
             if let Some(ctx) = self.ctx.clone() {
                 self.canvas.focus_page(&ctx);

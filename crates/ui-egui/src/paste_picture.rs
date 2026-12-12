@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 // PLAN(app-hub): the `craft` facade dependency of ui-egui (`craft::platform` = craft-platform), as in system_clipboard.rs
-use craft::platform::clipboard::ClipboardError;
+use craft::platform::clipboard::{BITMAP, ClipboardError};
 use craft::ui::runtime::commands::ClipboardHandle;
 use serde_json::{Value, json};
 
@@ -86,6 +86,14 @@ pub(crate) fn paste(app: &mut WordApp, allow_bitmap: bool) -> Option<Result<Valu
         None if !allow_bitmap => return None,
         None => match bitmap_png(&clip) {
             Ok(Some(png)) => return Some(insert_bitmap(app, &png)),
+            Ok(None) if clip.arrived() => {
+                // Browser paste events carry encoded image files. The event clipboard's
+                // pixel reader only understands RGBA8, so pass the encoded file to the
+                // same bounded decoder used by Insert Picture.
+                let image = clip.read(&[BITMAP]).ok().flatten()?;
+                app.execute("insert.picture", json!({"data": wordcraft_engine::cmd::insert::base64_encode(&image.data)}))
+                    .inspect_err(|error| app.status(error.clone()))
+            }
             Ok(None) => return None,
             Err(e) => {
                 log::warn!("clipboard picture: {e}");

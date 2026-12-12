@@ -1694,3 +1694,15 @@ MATH glyphs that reference the same construction now share its immutable variant
 ### Format Painter integration refresh, 2026-10-30
 
 Single-click release applies the armed painter to the target word without trailing spaces and disarms it. Explicit selections retain their scope (#1455, partial). Source and UI regressions are retained after the canvas/input module split. Earlier Windows pointer and browser qualification are historical; current-head hosted validation is pending, and native shortcut/Mint qualification is not newly claimed.
+
+### Maintained-fork revision — 2026-11-16
+
+WebOS document-host integration added under qualification. Native host and adapter regressions pass; actual-engine browser and release results remain the parent assembly’s responsibility. Upstream feature/parity priorities are unchanged.
+
+> **WebOS Save As Browse follow-up — 2026-11-17 (under qualification):** Hosted File › Save As › Browse now dispatches the same account-owned `file.saveAs` request as F12. Standalone file dialogs retain their existing behavior. Native button regressions cover destination ownership and all thirteen export writers; assembled account delivery is qualified separately by the parent. Export to DOCX, either XML dialect, ODT/OTT/FODT and RTF still has Save As identity semantics; that separate limitation is not fixed by this change. Upstream parity estimates are unchanged.
+
+> **WebOS output follow-up — 2026-11-17 (under qualification):** Browser Save/Save As/export navigation now waits for delivery acknowledgement. PDF printing reports asynchronous load/print failures; the hosted print policy and one-line status footer are being qualified. Upstream parity estimates are unchanged. See `webos/README.md`.
+
+> **WebOS follow-up — 2026-11-17:** Shaded style contrast, available-font menu choices and account-backed blank-document defaults are under qualification on the maintained fork. See `webos/README.md`; upstream parity estimates and backlog priorities are unchanged.
+
+> **WebOS integration update — 2026-11-16:** The maintained fork adds opt-in host-owned document windows, canonical save acknowledgements, native rich recovery, matching-revision pause leases, and account-scoped browser preferences/fonts. Native host tests and adapter regressions pass; rebuilt WASM and assembled browser qualification are pending. These changes do not revise upstream parity estimates or reprioritize its backlog. See [the integration contract](webos/README.md).

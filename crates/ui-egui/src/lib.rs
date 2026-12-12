@@ -111,11 +111,10 @@ mod app;
 mod services;
 mod state;
 
+pub use app::fonts::ui_fonts;
 #[cfg(test)]
 pub(crate) use app::works_without_document;
-// PLAN: assumed shell-w13 leaves `HostSaveFn` and `Inbox` out of `services` (sh.A14 removes `host_save` and `inbox`).
-pub use app::fonts::ui_fonts;
-pub use services::Services;
+pub use services::{HostDocument, HostDocumentFn, HostDocumentRequest, HostDocumentState, HostSaveContext, HostSaveFn, Services};
 pub use state::{AutoSaveBlock, keeps_everything};
 
 /// A status-bar message and when it stops showing.
@@ -137,6 +136,10 @@ struct SaveInFlight {
     document: u64,
     /// Whether it marked the document saved (a Save in a format that keeps everything).
     marked_saved: bool,
+    /// Whether this write must be acknowledged by an external host.
+    hosted: bool,
+    /// Return from the same File page after confirmed delivery.
+    backstage_page: Option<String>,
     /// The session revision when the save started: a later edit isn't in that save.
     rev: u64,
     /// Puts back what a Save stamped (zoom, author, dates, revision) and the dirty flag, when the
@@ -386,6 +389,12 @@ pub(crate) fn migrate_units(v: &mut Value) {
     }
 }
 
+/// The name supplied by the host for this session, and the personal preference it replaced.
+struct HostAuthor {
+    name: String,
+    preference: String,
+}
+
 /// The application.
 pub struct WordApp {
     pub session: Session,
@@ -395,6 +404,7 @@ pub struct WordApp {
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     /// The saved preferences' store, shared with the host.
     pub(crate) settings: Option<craft::settings::SharedSettings<prefs::Prefs>>,
+    host_author: Option<HostAuthor>,
     /// What the settings store reported at load and at each save, for the status line and the notices.
     pub(crate) settings_notices: craft::ui::notices::SettingsNoticeState,
     /// The app's commands as the keymap knows them, and the registry they were built from
@@ -423,6 +433,8 @@ pub struct WordApp {
     pub(crate) fonts_frames: u8,
     /// Only a successfully published copy may reuse this window's private fragment.
     pub clipboard_published: bool,
+    #[cfg(target_arch = "wasm32")]
+    pending_browser_paste: Option<system_clipboard::PendingBrowserPaste>,
     pub printing: printing::State,
     print_feedback_seen: Option<printing::Feedback>,
     /// Which job message is current: bumped when a job starts and whenever the message changes,
@@ -542,6 +554,9 @@ pub struct WordApp {
     read_from: Option<std::path::PathBuf>,
     /// Web: saves the browser's picker hasn't finished yet (#1315).
     saves_in_flight: Vec<SaveInFlight>,
+    confirmed_host_paths: std::collections::HashMap<u64, u64>,
+    /// Reversible host quiescence; never persisted as a document preference.
+    host_pause: Option<String>,
     /// The Save Changes prompt this window is running and the command it holds back.
     pub(crate) closing: Option<app::Closing>,
     /// The file dialog the host is showing, and what its answer is for ([`file_dialogs`]).

@@ -962,14 +962,16 @@ fn licence_texts() -> Arc<Vec<(String, String)>> {
 /// installed pack. The body reads only the static licence texts, so the tab needs no app; the About dialog's tab
 /// body scrolls, so a long text does not change the dialog's size.
 pub(crate) fn language_data_tab() -> AboutAppTab {
-    AboutAppTab::new("languageData", tl!("Language data"), |ui: &mut Ui| {
-        Text::new(tl!("The spelling and hyphenation data WordCraft uses, and their licences.")).shade(Shade::Faint).show(ui);
-        for (at, (title, text)) in licence_texts().iter().enumerate() {
-            GroupBox::new(title.clone(), None).id_salt(("language_data", at)).show(ui, |ui, _| {
-                Text::new(text.clone()).shade(Shade::Faint).show(ui);
-            });
-        }
-    })
+    AboutAppTab::new("languageData", tl!("Language data"), language_data)
+}
+
+pub(crate) fn language_data(ui: &mut Ui) {
+    Text::new(tl!("The spelling and hyphenation data WordCraft uses, and their licences.")).shade(Shade::Faint).show(ui);
+    for (at, (title, text)) in licence_texts().iter().enumerate() {
+        GroupBox::new(title.clone(), None).id_salt(("language_data", at)).show(ui, |ui, _| {
+            Text::new(text.clone()).shade(Shade::Faint).show(ui);
+        });
+    }
 }
 
 #[cfg(test)]

@@ -665,6 +665,51 @@ fn script_pick(files: &ScriptedFiles, picked: Option<String>) {
     });
 }
 
+/// The maintained app keeps community navigation in About, including when old
+/// preferences still contain the former title-bar toggle.
+#[test]
+fn community_navigation_is_confined_to_about() {
+    for old_setting in [true, false] {
+        let mut a = app();
+        a.ui.show_discord = old_setting;
+        a.ui.backstage = true;
+        let mut h = harness(a);
+        h.run_steps(4);
+        assert!(h.query_by_label("Discord community").is_none());
+        assert!(h.query_all_by_label("About").next().is_some());
+        assert!(crate::dialogs::open(h.state_mut(), "about", &json!({})).is_some());
+        h.run_steps(4);
+        assert!(h.query_by_label("Join us on Discord: discord.gg/artcraft").is_some());
+    }
+}
+
+/// The Help ribbon and title bar do not expose community navigation.
+#[test]
+fn help_ribbon_and_title_bar_have_no_discord_control() {
+    let mut a = app();
+    a.run("ui.backstage", json!({"value": false})).unwrap();
+    a.run("ui.tab", json!({"tab": "Help"})).unwrap();
+    let mut h = harness(a);
+    h.run_steps(4);
+    // Large ribbon controls paint their own labels rather than exposing them
+    // as AccessKit labels. Inspect their real drawing so an empty ribbon or an
+    // inaccessible control cannot make the absence assertions pass vacuously.
+    fn text(shape: &egui::Shape, labels: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => labels.push(t.galley.job.text.clone()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| text(s, labels)),
+            _ => {}
+        }
+    }
+    let mut labels = Vec::new();
+    for shape in &h.output().shapes {
+        text(&shape.shape, &mut labels);
+    }
+    assert_eq!(h.state().ui.tab, "Help");
+    assert!(labels.iter().any(|s| s == "Commands"), "the Help ribbon must actually be rendered: {labels:?}");
+    assert!(!labels.iter().any(|s| s.contains("Discord")), "Help/title controls must be absent: {labels:?}");
+}
+
 /// The status bar's text, while it shows (sh.A3).
 fn status_text(a: &WordApp) -> Option<&str> {
     a.status.as_ref().map(|s| s.text.as_str())
@@ -2321,8 +2366,9 @@ fn the_default_app_button_shows_only_with_the_hosts_hook() {
         a.run("ui.backstage", json!({"value": true, "page": "options"})).unwrap();
         let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(|_| a);
         h.run_steps(4);
-        assert!(h.query_by_label("Show the community button in the title bar").is_some(), "hook {hook}: the Options page rendered");
-        assert_eq!(h.query_all_by_label_contains(LABEL).count(), hook as usize, "hook {hook}: one caption on the button");
+        assert!(h.query_by_label("Show the mini toolbar when text is selected").is_some(), "hook {hook}: the Options page rendered");
+        // The framework's button and the row that holds it can both carry the label.
+        assert_eq!(h.query_all_by_label(LABEL).next().is_some(), hook, "hook {hook}: the button");
         if hook {
             h.get_by_role_and_label(egui::accesskit::Role::Button, LABEL).click();
             h.run_steps(2);
@@ -2905,6 +2951,10 @@ impl WebSaves {
     /// The newest save the picker holds: every ask of the service is held and tickets count the asks.
     fn last(&self) -> PickId {
         PickId(self.0.requests().len() as u64)
+    }
+
+    fn confirm_path(&self, id: PickId, path: &str) {
+        assert!(self.0.answer_to(id, Picked::Paths(vec![path.into()])), "save {id:?} was open");
     }
 
     /// Ends save `id`.
@@ -4162,8 +4212,11 @@ fn pasted_picture_inserts_only_when_the_page_is_the_edit_target() {
 }
 
 fn paste_harness(a: WordApp) -> egui_kittest::Harness<'static, WordApp> {
-    use craft::platform::clipboard::Clipboard;
-    let spec = || crate::test_harness::install_spec().clipboard(Clipboard::new(LatePaste::default()));
+    paste_harness_with(a, craft::platform::clipboard::Clipboard::new(LatePaste::default()))
+}
+
+fn paste_harness_with(a: WordApp, clipboard: craft::platform::clipboard::Clipboard) -> egui_kittest::Harness<'static, WordApp> {
+    let spec = || crate::test_harness::install_spec().clipboard(clipboard);
     let mut h = crate::test_harness::builder_with(spec).with_size(egui::vec2(1440.0, 900.0)).build_eframe(|_| a);
     for _ in 0..6 {
         h.step();
@@ -4182,6 +4235,23 @@ fn a_paste_onto_the_focused_page_inserts_one_picture() {
     assert_eq!(object_count(h.state_mut()), 1);
     h.step();
     assert_eq!(object_count(h.state_mut()), 1, "once");
+}
+
+#[test]
+fn an_encoded_png_from_the_browser_clipboard_inserts_once_and_undo_removes_it() {
+    use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard, Flavor, PNG};
+
+    let clipboard = EventClipboard::new(|| 0, |_| Err(ClipboardError::NoFormat));
+    let offers = clipboard.late_offers();
+    let mut h = paste_harness_with(app(), Clipboard::new(clipboard));
+    let png = png_bytes([31, 78, 119, 255]);
+    offers.offer(vec![Flavor::new(PNG, png.clone())]);
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!(object_count(app), 1);
+    assert!(app.session.doc.media.values().any(|bytes| bytes.as_slice() == png.as_slice()));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(object_count(app), 0);
 }
 
 /// A pending Change Picture replaces the selected image instead of inserting (#147).
@@ -5076,4 +5146,504 @@ fn autosave_leaves_a_file_another_program_changed() {
     assert!(!a.autosaves(), "AutoSave stops for the file");
     assert!(a.session.dirty);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Hosted server saves use the same completion tickets as the picker; posting bytes
+/// is not a durable acknowledgement, and failed Save As must retain the source identity.
+fn host_async_app() -> (WordApp, WebSaves) {
+    use craft::host::Files;
+    let (mut app, saves) = web_picker_app();
+    let files = saves.0.clone();
+    app.services.host_save = Some(Box::new(move |name, bytes, save_as, _| {
+        let request = PickRequest::save("document").file_name(name.to_string()).save_as(save_as);
+        Ok(files.save(request, bytes.to_vec()))
+    }));
+    host_open(&mut app, "source.docx");
+    (app, saves)
+}
+
+#[test]
+fn host_async_save_as_waits_for_confirmation_and_failure_retains_source() {
+    for outcome in [Ended::Cancelled, Ended::Failed("server conflict".into())] {
+        let (mut a, saves) = host_async_app();
+        a.execute("file.saveAs", json!({"path": "destination.docx"})).unwrap();
+        assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("source.docx")));
+        assert!(a.document_unsaved());
+        saves.finish(saves.last(), outcome);
+        a.settle_saves();
+        assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("source.docx")));
+        assert!(a.session.dirty);
+        assert!(body_text(&a).contains("Edited"));
+    }
+}
+
+#[test]
+fn host_async_confirmed_save_as_adopts_path_and_old_reply_cannot_replace_it() {
+    for reverse in [false, true] {
+        let (mut a, saves) = host_async_app();
+        a.execute("file.saveAs", json!({"path": "first.docx"})).unwrap();
+        let first = saves.last();
+        a.execute("file.saveAs", json!({"path": "second.docx"})).unwrap();
+        let second = saves.last();
+        let order = if reverse { [second, first] } else { [first, second] };
+        for ticket in order {
+            let path = if ticket == first { "first.docx" } else { "second.docx" };
+            saves.confirm_path(ticket, path);
+            a.settle_saves();
+        }
+        assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("second.docx")));
+        assert!(!a.document_unsaved());
+    }
+}
+
+#[test]
+fn host_async_dirty_report_stays_unsaved_until_server_confirmation() {
+    let (mut a, saves) = host_async_app();
+    let reported = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = reported.clone();
+    a.services.on_dirty = Some(Box::new(move |dirty| seen.set(dirty)));
+    let ctx = egui::Context::default();
+    a.execute("file.save", json!({})).unwrap();
+    a.logic(&ctx);
+    assert!(reported.get());
+    saves.finish(saves.last(), Ended::Saved);
+    a.logic(&ctx);
+    assert!(!reported.get());
+}
+
+#[test]
+fn host_save_context_identifies_serialized_document_and_copy_semantics() {
+    let (mut a, saves) = host_async_app();
+    let files = saves.0.clone();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = seen.clone();
+    a.services.host_save = Some(Box::new(move |name, bytes, save_as, context| {
+        recorded.borrow_mut().push((context.document, context.revision, context.operation.clone(), context.document_save));
+        let request = PickRequest::save("context-test").file_name(name.to_owned()).save_as(save_as);
+        Ok(craft::host::Files::save(files.as_ref(), request, bytes.to_vec()))
+    }));
+    let document = a.session.document_id();
+    a.execute("file.saveAs", json!({"path": "copy.docx"})).unwrap();
+    let revision = a.session.rev();
+    a.execute("file.exportPdf", json!({})).unwrap();
+    let records = seen.borrow();
+    assert_eq!(records[0], (document, revision, "file.saveAs".to_string(), true));
+    assert_eq!(records[1].0, document);
+    assert_eq!(records[1].2, "file.exportPdf");
+    assert!(!records[1].3);
+}
+
+#[test]
+fn hosted_document_requests_preserve_the_live_buffer_and_do_not_prompt_for_replacement() {
+    let mut a = typed();
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = requests.clone();
+    a.services.host_document = Some(Box::new(move |request| {
+        recorded.borrow_mut().push(request.clone());
+        Ok(())
+    }));
+    let document = a.session.document_id();
+    let revision = a.session.rev();
+    let before = serde_json::to_value(&a.session.doc).unwrap();
+    for (command, params) in [
+        ("file.new", json!({"template":"letter"})),
+        ("file.open", json!({"path":"Documents/Other.docx"})),
+        ("ui.openFileDialog", json!({})),
+        ("file.close", json!({})),
+        ("file.saveAs", json!({})),
+    ] {
+        assert_eq!(a.run(command, params).unwrap()["hostRequested"], true);
+        assert_eq!(a.session.document_id(), document);
+        assert_eq!(a.session.rev(), revision);
+        assert_eq!(serde_json::to_value(&a.session.doc).unwrap(), before);
+        assert!(a.dialog_host.is_empty());
+    }
+    assert_eq!(requests.borrow().len(), 5);
+    assert!(requests.borrow().iter().all(|r| r.document == document.to_string() && r.revision == revision.to_string()));
+    assert_eq!(requests.borrow()[0].params["template"], "letter");
+    assert!(!crate::app::command_board::command_enabled(&a, "view.newWindow"));
+    assert!(a.execute("view.newWindow", json!({})).is_err());
+}
+
+#[test]
+fn hosted_set_default_requests_an_account_save_without_claiming_durable_success() {
+    let mut a = typed();
+    a.run("design.themeFonts", json!({"heading":"Inter","body":"Source Serif 4"})).unwrap();
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = requests.clone();
+    a.services.host_document = Some(Box::new(move |request| {
+        recorded.borrow_mut().push(request.clone());
+        Ok(())
+    }));
+    let before = a.session.doc.clone();
+    let revision = a.session.rev();
+    // Mouse/ribbon and programmatic commands enter the same host save path.
+    assert_eq!(a.run("design.setDefault", json!({})).unwrap()["hostRequested"], true);
+    assert_eq!(a.execute("design.setDefault", json!({})).unwrap()["hostRequested"], true);
+    assert_eq!(requests.borrow().len(), 2);
+    let requests = requests.borrow();
+    let request = &requests[0];
+    assert_eq!(request.command, "design.setDefault");
+    assert_eq!(request.params["defaults"]["minorFont"], "Source Serif 4");
+    assert!(request.params["defaults"].get("body").is_none());
+    assert_eq!(a.session.doc, before);
+    assert_eq!(a.session.rev(), revision);
+    assert!(status_text(&a).unwrap_or_default().starts_with("Saving"));
+    a.execute("ui.hostDefaultsResult", json!({"saved":false})).unwrap();
+    assert!(status_text(&a).unwrap_or_default().contains("not confirmed"));
+    a.execute("ui.hostDefaultsResult", json!({"saved":true})).unwrap();
+    assert!(status_text(&a).unwrap_or_default().contains("saved to your account"));
+    let defaults = requests[0].params["defaults"].clone();
+    a.start_screen();
+    assert!(!a.has_document());
+    a.execute("design.loadDefaults", defaults).unwrap();
+    assert!(!a.has_document(), "loading preferences must not materialize the startup placeholder");
+    a.execute("file.new", json!({"template":"blank"})).unwrap();
+    assert_eq!(a.session.doc.settings.minor_font, "Source Serif 4");
+}
+
+#[test]
+fn hosted_pause_requires_matching_revision_and_lease_and_refuses_mutation() {
+    let mut a = typed();
+    a.services.host_document = Some(Box::new(|_| Ok(())));
+    let document = a.session.document_id().to_string();
+    let revision = a.session.rev().to_string();
+    assert!(a.execute("ui.hostPause", json!({"paused":true,"lease":"test-lease","document":document,"revision":"invalid"})).is_err());
+    a.execute("ui.hostPause", json!({"paused":true,"lease":"test-lease","document":document,"revision":revision})).unwrap();
+    let before = body_text(&a);
+    assert!(a.run("text.insert", json!({"text":"blocked"})).is_err());
+    assert!(a.execute("text.insert", json!({"text":"blocked"})).is_err());
+    assert!(a.execute("ui.hostPause", json!({"paused":false,"lease":"another-lease"})).is_err());
+    assert_eq!(body_text(&a), before);
+    assert!(a.execute("document.recoverySnapshot", json!({})).is_ok());
+    a.execute("ui.hostPause", json!({"paused":false,"lease":"test-lease"})).unwrap();
+    a.run("text.insert", json!({"text":"allowed"})).unwrap();
+    assert!(body_text(&a).contains("allowed"));
+}
+
+#[test]
+fn hosted_state_identifies_each_native_revision_and_pending_save() {
+    let (mut a, saves) = host_async_app();
+    let first = a.host_document_state();
+    a.run("text.insert", json!({"text":"Another edit"})).unwrap();
+    let edited = a.host_document_state();
+    assert_eq!(first.active, edited.active);
+    assert_ne!(
+        first.documents.iter().find(|d| d.id == first.active).unwrap().revision,
+        edited.documents.iter().find(|d| d.id == edited.active).unwrap().revision
+    );
+    a.execute("file.save", json!({})).unwrap();
+    let pending = a.host_document_state();
+    let pending_document = pending.documents.iter().find(|d| d.id == pending.active).unwrap();
+    assert_eq!(pending_document.pending_saves, 1);
+    assert!(pending_document.dirty);
+    a.services.host_document = Some(Box::new(|_| Ok(())));
+    assert!(
+        a.execute("ui.hostPause", json!({"paused":true,"lease":"pending-save","document":pending.active,"revision":pending_document.revision}))
+            .is_err()
+    );
+    saves.confirm_path(saves.last(), "Documents/source.docx");
+    a.settle_saves();
+    let settled = a.host_document_state();
+    let settled_document = settled.documents.iter().find(|d| d.id == settled.active).unwrap();
+    assert_eq!(settled_document.pending_saves, 0);
+    assert!(!settled_document.dirty);
+    assert!(settled.documents.iter().any(|d| d.id != settled.active && d.dirty), "a parked document's work stays unsaved");
+}
+
+#[test]
+fn a_failed_clean_host_save_as_keeps_the_original_clean_identity() {
+    let (mut a, saves) = host_async_app();
+    a.session.dirty = false;
+    a.execute("file.saveAs", json!({"path":"Documents/Copy.docx"})).unwrap();
+    saves.finish(saves.last(), Ended::Failed("synthetic name collision".into()));
+    a.settle_saves();
+    assert!(!a.session.dirty);
+    assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("source.docx")));
+    assert!(!a.ui.recent.iter().any(|path| path == "Documents/Copy.docx"));
+}
+
+#[test]
+fn confirmed_host_path_is_canonical_and_does_not_clean_newer_edits() {
+    let (mut a, saves) = host_async_app();
+    a.execute("file.saveAs", json!({"path":"Documents/Folder/Copy.docx"})).unwrap();
+    a.run("text.insert", json!({"text":"Newer unsaved edit"})).unwrap();
+    saves.confirm_path(saves.last(), "Documents/Folder/Copy.docx");
+    a.settle_saves();
+    assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("Documents/Folder/Copy.docx")));
+    assert_eq!(a.ui.recent.first().map(String::as_str), Some("Documents/Folder/Copy.docx"));
+    assert!(a.session.dirty);
+    assert!(body_text(&a).contains("Newer unsaved edit"));
+}
+
+#[test]
+fn document_window_host_save_keeps_the_full_account_path() {
+    let (mut a, saves) = host_async_app();
+    a.services.host_document = Some(Box::new(|_| Ok(())));
+    host_open(&mut a, "Documents/Folder/report.docx");
+    a.execute("file.save", json!({})).unwrap();
+    let calls = saves.0.requests();
+    assert_eq!(calls[0].file_name.as_deref(), Some("Documents/Folder/report.docx"));
+    assert!(!calls[0].save_as, "ordinary Save does not invent a new resource");
+    assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("Documents/Folder/report.docx")));
+}
+
+#[test]
+fn hosted_initial_document_replaces_its_placeholder_even_when_standalone_start_is_disabled() {
+    let mut a = app();
+    a.ui.start_screen = false;
+    a.services.host_document = Some(Box::new(|_| Ok(())));
+    let placeholder = a.session.document_id();
+    assert!(a.start_screen());
+    a.execute("file.new", json!({})).unwrap();
+    assert_ne!(a.session.document_id(), placeholder);
+    assert!(!a.session.is_open(placeholder));
+    assert_eq!(a.session.documents().len(), 1);
+    assert!(!a.ui.start_screen, "host startup does not overwrite the preference");
+}
+
+#[test]
+fn a_failed_host_save_that_changes_password_protection_remains_dirty() {
+    let (mut a, saves) = host_async_app();
+    a.session.dirty = false;
+    a.execute("file.saveAs", json!({"path":"Documents/Private.docx","password":"synthetic-only-fixture"})).unwrap();
+    saves.finish(saves.last(), Ended::Failed("synthetic write failure".into()));
+    a.settle_saves();
+    assert!(a.session.dirty);
+    assert!(a.session.password.is_some());
+    assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("source.docx")));
+}
+
+/// Recovery is an opening operation, including the host's empty startup window.
+#[test]
+fn hosted_recovery_opens_from_the_empty_startup_window_through_control() {
+    let mut source = app();
+    source.execute("para.heading1", json!({})).unwrap();
+    source.execute("text.insert", json!({"text":"Hosted startup recovery"})).unwrap();
+    let snapshot = source.execute("document.recoverySnapshot", json!({})).unwrap();
+    let mut target = app();
+    target.services.host_document = Some(Box::new(|_| Ok(())));
+    target.ui.start_screen = false;
+    assert!(target.start_screen());
+    assert!(!target.has_document());
+    let placeholder = target.session.document_id();
+    let ctx = egui::Context::default();
+    let (request, _reply) = ControlRequest::new(
+        "engine.execute",
+        json!({
+            "command":"document.restoreSnapshot", "doc":placeholder,
+            "params":{"version":1,"data":snapshot["data"],"expectedRevision":target.session.rev().to_string(),"sourcePath":"Documents/Recovered.docx"}
+        }),
+    );
+    let Reply::Done(result) = control::handle(&mut target, &ctx, &request) else { panic!("recovery replies at once") };
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(target.has_document());
+    assert!(!target.session.is_open(placeholder));
+    assert_eq!(target.session.documents().len(), 1);
+    assert!(target.session.dirty);
+    assert_eq!(target.session.path.as_deref(), Some(std::path::Path::new("Documents/Recovered.docx")));
+    assert_eq!(serde_json::to_value(&target.session.doc).unwrap(), serde_json::to_value(&source.session.doc).unwrap());
+}
+
+#[test]
+fn hosted_recovery_refuses_a_target_with_an_unconfirmed_save() {
+    let (mut a, saves) = host_async_app();
+    // The shared fixture intentionally starts with edits. Establish a clean
+    // source through its real save/acknowledgement path before testing Save As.
+    a.execute("file.save", json!({})).unwrap();
+    saves.confirm_path(saves.last(), "source.docx");
+    a.settle_saves();
+    assert!(!a.session.dirty);
+    let snapshot = a.execute("document.recoverySnapshot", json!({})).unwrap();
+    a.execute("file.saveAs", json!({"path":"Documents/Pending.docx"})).unwrap();
+    assert!(!a.session.dirty, "the native model was clean before this unconfirmed Save As");
+    let document = a.session.document_id();
+    let before = serde_json::to_value(&a.session.doc).unwrap();
+    let error = a
+        .execute("document.restoreSnapshot", json!({"version":1,"data":snapshot["data"],"expectedRevision":a.session.rev().to_string()}))
+        .unwrap_err();
+    assert!(error.contains("existing work"), "{error}");
+    assert_eq!(a.session.document_id(), document);
+    assert_eq!(a.saves_in_flight.len(), 1);
+    assert_eq!(serde_json::to_value(&a.session.doc).unwrap(), before);
+}
+
+#[test]
+fn hosted_checkpoint_does_not_cancel_pickers_change_recent_or_disturb_the_live_view() {
+    let mut a = app();
+    a.execute("text.insert", json!({"text":"Keep this editing state"})).unwrap();
+    insert_picture(&mut a, [200, 30, 30, 255]);
+    a.change_picture_target = a.selected_picture_media();
+    assert!(a.change_picture_target.is_some());
+    a.recipient_list_pending = true;
+    a.canvas.glide.restart(123.0);
+    a.canvas.scroll_to_caret = false;
+    a.session.path = Some(std::path::PathBuf::from("Documents/Source.docx"));
+    a.ui.recent = vec!["Documents/Keep.docx".into()];
+    let target = a.change_picture_target.clone();
+    let selection = serde_json::to_value(&a.session.sel).unwrap();
+    let document = serde_json::to_value(&a.session.doc).unwrap();
+    let revision = a.session.rev();
+    a.execute("document.recoverySnapshot", json!({})).unwrap();
+    assert_eq!(a.change_picture_target, target);
+    assert!(a.recipient_list_pending);
+    assert_eq!(a.canvas.glide.since_restart_ms(200.0), 77.0);
+    assert!(!a.canvas.scroll_to_caret);
+    assert_eq!(a.ui.recent, vec!["Documents/Keep.docx"]);
+    assert_eq!(serde_json::to_value(&a.session.sel).unwrap(), selection);
+    assert_eq!(serde_json::to_value(&a.session.doc).unwrap(), document);
+    assert_eq!(a.session.rev(), revision);
+}
+
+#[test]
+fn hosted_recovery_checks_ui_owned_pending_work_in_a_nonactive_target() {
+    let (mut a, _saves) = host_async_app();
+    let snapshot = a.execute("document.recoverySnapshot", json!({})).unwrap();
+    let target = a.session.document_id();
+    a.execute("file.saveAs", json!({"path":"Documents/Pending.docx"})).unwrap();
+    a.execute("file.new", json!({})).unwrap();
+    let active = a.session.document_id();
+    assert_ne!(active, target);
+    assert!(a.session.is_open(target));
+    let revision = a.session.with_document(target, |s| s.rev()).unwrap();
+    let before = serde_json::to_value(&a.session.doc).unwrap();
+    let ctx = egui::Context::default();
+    let (request, _reply) = ControlRequest::new(
+        "engine.execute",
+        json!({
+            "doc":target,"command":"document.restoreSnapshot",
+            "params":{"version":1,"data":snapshot["data"],"expectedRevision":revision.to_string()}
+        }),
+    );
+    let Reply::Done(result) = control::handle(&mut a, &ctx, &request) else { panic!("recovery replies at once") };
+    assert_eq!(result["ok"], false, "{result}");
+    assert!(result["error"].as_str().unwrap().contains("existing work"));
+    assert_eq!(a.session.document_id(), active);
+    assert!(a.session.is_open(target));
+    assert_eq!(a.saves_in_flight.len(), 1);
+    assert_eq!(serde_json::to_value(&a.session.doc).unwrap(), before);
+}
+
+/// WebOS: File actions leave Backstage only after the destination confirms delivery.
+#[test]
+fn web_backstage_output_returns_only_after_success() {
+    for (id, path) in [
+        ("file.save", "Document.docx"),
+        ("file.saveAs", "Other.docx"),
+        ("file.exportPdf", "Copy.pdf"),
+        ("file.exportPng", "Copy.png"),
+        ("file.printPdf", "Pages.pdf"),
+    ] {
+        for outcome in [Ended::Saved, Ended::Cancelled, Ended::Failed("destination refused".into())] {
+            let (mut a, saves) = web_picker_app();
+            let page = if id == "file.save" {
+                "home"
+            } else if id == "file.saveAs" {
+                "saveAs"
+            } else {
+                "export"
+            };
+            a.run("ui.backstage", json!({"value": true, "page": page})).unwrap();
+            a.ctx = Some(crate::test_harness::context());
+            a.canvas.focus_pending = false;
+            a.execute(id, json!({"path": path})).unwrap();
+            assert!(a.ui.backstage, "pending {id} must stay on File");
+            a.settle_saves();
+            assert!(a.ui.backstage);
+            let success = matches!(outcome, Ended::Saved);
+            saves.finish(saves.last(), outcome);
+            a.settle_saves();
+            assert_eq!(a.ui.backstage, !success, "{id}: only acknowledged success returns to the document");
+            assert_eq!(a.canvas.focus_pending, success);
+            assert_eq!(a.session.dirty, !success || matches!(id, "file.exportPdf" | "file.exportPng" | "file.printPdf"));
+        }
+    }
+}
+
+#[test]
+fn web_backstage_output_completion_does_not_close_another_page_or_document() {
+    for other_document in [false, true] {
+        let (mut a, saves) = web_picker_app();
+        a.run("ui.backstage", json!({"value": true, "page": "export"})).unwrap();
+        a.execute("file.exportPdf", json!({"path": "Copy.pdf"})).unwrap();
+        if other_document {
+            a.execute("file.new", json!({})).unwrap();
+        }
+        a.run("ui.backstage", json!({"value": true, "page": if other_document { "export" } else { "options" }})).unwrap();
+        a.canvas.focus_pending = false;
+        saves.finish(saves.last(), Ended::Saved);
+        a.settle_saves();
+        assert!(a.ui.backstage, "late completion cannot dismiss a different page or document");
+        assert!(!a.canvas.focus_pending);
+    }
+}
+
+/// Browser PDF loading/print is asynchronous, just like native spooler submission.
+#[test]
+fn browser_print_completion_returns_only_after_dialog_acceptance() {
+    for outcome in [Ok(String::new()), Err("browser refused the PDF".to_string())] {
+        let mut a = typed();
+        let sender = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = sender.clone();
+        a.services.print_async = Some(Box::new(move |bytes| {
+            assert!(bytes.starts_with(b"%PDF"));
+            let (tx, rx) = std::sync::mpsc::channel();
+            seen.set(Some(tx));
+            Ok(rx)
+        }));
+        a.run("file.print", json!({})).unwrap();
+        a.ctx = Some(crate::test_harness::context());
+        a.canvas.focus_pending = false;
+        assert_eq!(a.run("ui.print", json!({})).unwrap()["pending"], true);
+        assert!(a.ui.backstage && a.printing.busy());
+        assert!(a.run("ui.print", json!({})).is_err(), "cannot replace the pending PDF frame");
+        let success = outcome.is_ok();
+        sender.take().unwrap().send(outcome).unwrap();
+        a.poll_printing(&egui::Context::default());
+        assert_eq!(a.ui.backstage, !success);
+        assert_eq!(a.canvas.focus_pending, success);
+        assert!(a.session.dirty, "printing or cancellation is never a document save");
+        if success {
+            let wording = printing::app_feedback(&a, a.printing.message.as_ref().unwrap());
+            assert!(wording.contains("dialog") && !wording.contains("job"), "{wording}");
+        }
+        if !success {
+            assert!(matches!(&a.printing.message, Some(printing::Feedback::Failed(e)) if e.contains("browser refused")));
+        }
+    }
+}
+
+#[test]
+fn browser_print_completion_does_not_dismiss_another_document() {
+    let mut a = typed();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let receiver = std::cell::Cell::new(Some(rx));
+    a.services.print_async = Some(Box::new(move |_| Ok(receiver.take().unwrap())));
+    a.run("file.print", json!({})).unwrap();
+    a.run("ui.print", json!({})).unwrap();
+    a.execute("file.new", json!({})).unwrap();
+    a.run("file.print", json!({})).unwrap();
+    assert!(a.run("ui.print", json!({})).is_err(), "a refused second print cannot take ownership of the first request");
+    a.canvas.focus_pending = false;
+    tx.send(Ok(String::new())).unwrap();
+    a.poll_printing(&egui::Context::default());
+    assert!(a.ui.backstage);
+    assert!(!a.canvas.focus_pending);
+}
+
+#[test]
+fn web_print_pdf_delivers_selected_pages_instead_of_claiming_a_file_write() {
+    let files = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut a = app_with_files(files.clone());
+    a.run("text.insert", json!({"text": UNSAVED})).unwrap();
+    assert!(a.execute("file.printPdf", json!({"path":"pages.pdf", "range":"custom", "pages":"99"})).is_err());
+    assert!(files.requests().is_empty());
+    a.execute("file.printPdf", json!({"path":"one.pdf", "range":"current", "copies":1})).unwrap();
+    a.execute("file.printPdf", json!({"path":"three.pdf", "range":"current", "copies":3})).unwrap();
+    let delivered = saved(&files);
+    assert_eq!(delivered.len(), 2);
+    assert!(delivered.iter().all(|(_, bytes)| bytes.starts_with(b"%PDF")));
+    assert!(delivered[1].1.len() > delivered[0].1.len(), "copies must affect the delivered print plan");
+    assert!(a.session.dirty);
+    assert!(a.session.path.is_none());
 }

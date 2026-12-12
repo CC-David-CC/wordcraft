@@ -8919,6 +8919,7 @@ dependencies = [
  "craft",
  "craft-fonts-build",
  "craft-html",
+ "craft-ui",
  "craft-ui-test-kit",
  "craft-zip",
  "eframe",

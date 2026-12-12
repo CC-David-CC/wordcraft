@@ -39,6 +39,21 @@ impl WordApp {
     /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
     /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if self.host_pause.is_some() {
+            return Err("This document window is paused while the host ends the session.".into());
+        }
+        if self.services.host_document.is_some() && matches!(id, "file.new" | "file.open" | "file.close" | "ui.openFileDialog") {
+            // These open another host-owned document window, so the current
+            // buffer is not being discarded and must not trigger New/Open's
+            // native replace-document prompt.
+            return self.request_host_document(id, params);
+        }
+        if self.services.host_document.is_some()
+            && params.get("path").and_then(Value::as_str).is_none()
+            && (id == "file.saveAs" || (id == "file.save" && self.session.path.is_none()))
+        {
+            return self.request_host_document("file.saveAs", params);
+        }
         if id == "file.close"
             && let Some(result) = self.raise_closing()
         {
@@ -78,6 +93,18 @@ impl WordApp {
         if (self.document_unsaved() || refused.is_some()) && discards_document(id, &params) && !self.closes_only_its_window(id, &params) {
             // PLAN: assumed shell-w8's `begin_closing(scope, documents, then, params) -> Result<Value, String>` opens the prompt.
             return self.begin_closing(CloseScope::Close, vec![self.session.document_id()], id.to_string(), params);
+        }
+        // The ribbon and context-menu Paste commands send no text: read the system clipboard's, as
+        // Ctrl+V's paste event carries it (#584), and its HTML and RTF, which egui's paste event
+        // doesn't carry (#687).
+        #[cfg(target_arch = "wasm32")]
+        if params.as_object().is_some_and(|fields| fields.is_empty())
+            && system_clipboard::is_paste(id)
+            && command_enabled(self, id)
+            && !system_clipboard::handle(self).is_some_and(|clipboard| clipboard.arrived())
+            && system_clipboard::request_browser_paste(self, id)
+        {
+            return Ok(json!({"pending": "browserClipboard"}));
         }
         // All ordinary Paste controls use the same system clipboard formats.
         let mut params = params;
@@ -238,6 +265,32 @@ impl WordApp {
     }
 
     fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
+        self.check_document_operation(id, self.session.document_id())?;
+        if id == "design.setDefault" && self.services.host_document.is_some() && params.get("scope").is_none_or(|s| s.is_null() || s == "new") {
+            if let Some(error) = self.document_required_error(id) {
+                return Err(error);
+            }
+            let defaults = self.session.run("design.defaultSnapshot", &json!({})).map_err(|e| e.to_string())?;
+            let result = self.request_host_document(id, json!({"defaults":defaults}))?;
+            self.status("Saving default formatting to your account…");
+            return Ok(result);
+        }
+        if id == "document.recoverySnapshot" {
+            if let Some(error) = self.document_required_error(id) {
+                return Err(error);
+            }
+            panes::flush_comment_drafts(self)?;
+            // Automatic checkpoints are observations, not user actions. Do not
+            // cancel pending pickers, change Recent or restart the caret blink.
+            return self.session.run(id, &params).map_err(|e| e.to_string());
+        }
+        if matches!(id, "file.save" | "file.saveAs" | "file.exportCopy" | "file.exportPdf" | "file.exportPng" | "file.printPdf")
+            && let Err(error) = panes::flush_comment_drafts(self)
+        {
+            // A protected comment draft stays unsaved beside the document; it
+            // must not prevent saving the accepted native document (#1348).
+            self.status(error);
+        }
         self.clear_command_targets(id);
         if let Some(error) = self.document_required_error(id) {
             return Err(error);
@@ -275,12 +328,20 @@ impl WordApp {
             }
             return r;
         }
-        // Web: saving and exporting become downloads.
-        if self.browser_saves() && matches!(id, "file.save" | "file.saveAs" | "file.exportPdf" | "file.exportPng") {
+        // The browser and the account host both complete saves through the same pending-write queue.
+        if self.browser_saves()
+            && matches!(id, "file.save" | "file.saveAs" | "file.exportCopy" | "file.exportPdf" | "file.exportPng" | "file.printPdf")
+        {
+            if id == "file.exportCopy" && params.get("path").and_then(Value::as_str).is_none() {
+                return Err("Export requires a destination".into());
+            }
             let name = params.get("path").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| self.web_save_name(id));
             // Inspect only the suffix bytes: no full-name allocation or UTF-8 slicing.
             let has_pdf_suffix = name.as_bytes().last_chunk::<4>().is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".pdf"));
-            let name = if id == "file.exportPdf" && !has_pdf_suffix { format!("{name}.pdf") } else { name };
+            let name = if matches!(id, "file.exportPdf" | "file.printPdf") && !has_pdf_suffix { format!("{name}.pdf") } else { name };
+            if id == "file.exportCopy" && self.session.path.as_deref() == Some(std::path::Path::new(&name)) {
+                return Err("Export requires a different destination from the open document.".into());
+            }
             // `copy` (File › Export, #6131) writes a copy: the document keeps its unsaved changes,
             // its name and its save stamps, as for a PDF.
             let as_copy = self.copy_save(id, &name, &params)?;
@@ -316,10 +377,18 @@ impl WordApp {
                 self.session.stamp_save();
             }
             // Word documents are encrypted with the document's password, if it has one.
-            let password =
-                if matches!(id, "file.save" | "file.saveAs") { self.session.password.as_ref().map(wordcraft_engine::Password::as_str) } else { None };
+            let password = if matches!(id, "file.save" | "file.saveAs" | "file.exportCopy") {
+                self.session.password.as_ref().map(wordcraft_engine::Password::as_str)
+            } else {
+                None
+            };
             let opts = wordcraft_engine::cmd::file::export_options(&self.session, &params);
-            let bytes = match wordcraft_engine::io::save_bytes_with(&name, &self.session.doc, password, &opts) {
+            let encoded = if id == "file.printPdf" {
+                self.session.print_pdf(&params).map(|(bytes, _)| bytes).map_err(|error| error.to_string())
+            } else {
+                wordcraft_engine::io::save_bytes_with(&name, &self.session.doc, password, &opts)
+            };
+            let bytes = match encoded {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     (
@@ -355,22 +424,50 @@ impl WordApp {
             // Save As tells the host page the document is now this file, which it only is when the
             // save marks it saved. A Save under a name the page never sent (an untitled document,
             // an imported .doc saved as .docx) is a new file too, never an overwrite.
-            let opened_name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string());
-            let new_file = id == "file.saveAs" || opened_name.as_deref() != Some(name.as_str());
+            let opened = self.session.path.as_ref();
+            let opened_name = opened.and_then(|p| p.file_name()).and_then(|n| n.to_str());
+            let same_path = opened.is_some_and(|p| p == std::path::Path::new(&name));
+            let new_file = id == "file.saveAs" || (!same_path && opened_name != Some(name.as_str()));
             let len = bytes.len();
-            // PLAN: assumed `self.host.files()` is the app's `craft::host::Files`.
-            let request = PickRequest::save("document").file_name(name.clone()).save_as(marked_saved && new_file);
-            let ticket = self.host.files().save(request, bytes);
-            if marked_saved {
-                self.session.dirty = false;
-                // PLAN(shell-w8): `settle_saves` sets `session.path` when the answer's `records_file()` is true (S-L159).
-            }
-            // The browser's picker writes the file later (#1315): until it says how that went
-            // (`settle_saves` reads the ticket), the document's save isn't confirmed.
             let document = self.session.document_id();
             let rev = self.session.rev();
+            let hosted = self.services.host_save.is_some();
+            let ticket = if let Some(host) = self.services.host_save.as_ref() {
+                let context =
+                    crate::HostSaveContext { document, revision: rev, operation: id.into(), document_save: marked_saved, path: name.clone() };
+                match host(&name, &bytes, marked_saved && new_file, &context) {
+                    Ok(ticket) => ticket,
+                    Err(error) => {
+                        if let Some(restore) = undo_stamp {
+                            restore(&mut self.session);
+                        }
+                        self.status(error.clone());
+                        return Err(error);
+                    }
+                }
+            } else {
+                let request = if id == "file.exportCopy" {
+                    PickRequest::save("export").file_name(name.clone())
+                } else {
+                    PickRequest::save("document").file_name(name.clone()).save_as(marked_saved && new_file)
+                };
+                self.host.files().save(request, bytes)
+            };
+            if marked_saved {
+                self.session.dirty = false;
+            }
+            // Pending writes continue to count as unsaved work until the matching ticket answers.
             let pending = ticket.0;
-            self.saves_in_flight.push(SaveInFlight { ticket, name: name.clone(), document, marked_saved, rev, undo_stamp });
+            self.saves_in_flight.push(SaveInFlight {
+                ticket,
+                name: name.clone(),
+                document,
+                marked_saved,
+                hosted,
+                backstage_page: self.ui.backstage.then(|| self.ui.backstage_page.clone()),
+                rev,
+                undo_stamp,
+            });
             return Ok(json!({"downloaded": name, "bytes": len, "pendingSave": pending}));
         }
         let document = self.session.document_id();
@@ -453,6 +550,8 @@ impl WordApp {
         }
     }
 
+    /// Serialize one native revision for the browser/embedding callback and
+    /// retain its completion ticket. Posting bytes is not a save acknowledgement.
     /// Web: store a font added from bytes, or forget the removed ones ([`Services::store_font`]).
     fn keep_web_font(&self, id: &str, params: &Value, result: &Value) {
         match id {
@@ -566,6 +665,7 @@ impl WordApp {
             "file.save"
                 | "file.saveAs"
                 | "file.saveTemplate"
+                | "file.exportCopy"
                 | "file.exportPdf"
                 | "file.exportPng"
                 | "file.printPdf"
@@ -724,7 +824,9 @@ impl WordApp {
         let s = |k: &str| p.get(k).and_then(Value::as_str);
         Some(Ok(match id {
             "ui.checkForUpdates" | "help.checkForUpdates" => {
-                crate::updates_ui::check(self);
+                if self.services.host_save.is_none() {
+                    crate::updates_ui::check(self);
+                }
                 Value::Null
             }
             "ui.tab" => {
@@ -976,6 +1078,30 @@ impl WordApp {
                 self.open_dialog();
                 json!({})
             }
+            "ui.hostDefaultsResult" => return Some(self.host_defaults_result(p)),
+            "ui.hostPause" => {
+                if self.services.host_document.is_none() {
+                    return Some(Err("Host document coordination is unavailable.".into()));
+                }
+                let Some(lease) = s("lease").filter(|s| !s.is_empty() && s.len() <= 80) else {
+                    return Some(Err("A bounded host pause lease is required.".into()));
+                };
+                if p.get("paused").and_then(Value::as_bool) == Some(true) {
+                    if self.host_pause.is_some()
+                        || self.saves_in_flight.iter().any(|save| save.marked_saved)
+                        || s("document") != Some(self.session.document_id().to_string().as_str())
+                        || s("revision") != Some(self.session.rev().to_string().as_str())
+                    {
+                        return Some(Err("Document changed or has a pending operation; cannot pause.".into()));
+                    }
+                    self.host_pause = Some(lease.to_string());
+                } else if p.get("paused").and_then(Value::as_bool) == Some(false) && self.host_pause.as_deref() == Some(lease) {
+                    self.host_pause = None;
+                } else {
+                    return Some(Err("Host pause lease changed.".into()));
+                }
+                json!({"paused":self.host_pause.is_some()})
+            }
             // File › Save As › Save as Word Template (#2852): the Save dialog for a .dotx, in the
             // user templates folder. Opens system UI, like `ui.openFileDialog`.
             "ui.saveAsTemplate" => {
@@ -1016,7 +1142,9 @@ impl WordApp {
                 ));
             }
             "ui.discord" => {
-                self.canvas.open_url = Some("https://discord.gg/artcraft".into());
+                if self.services.host_save.is_none() {
+                    self.canvas.open_url = Some("https://discord.gg/artcraft".into());
+                }
                 json!({})
             }
             "ui.caretAnimation" => {
@@ -1121,10 +1249,53 @@ impl WordApp {
         }))
     }
 
+    /// Window-level conditions the engine cannot observe: a paused input
+    /// stream, external document-window ownership and unconfirmed UI work.
+    pub(crate) fn check_document_operation(&self, id: &str, document: u64) -> Result<(), String> {
+        if self.host_pause.is_some() && !matches!(id, "ui.hostPause" | "document.inspect" | "document.recoverySnapshot") {
+            return Err("This document window is paused while the host ends the session.".into());
+        }
+        if self.services.host_document.is_some() && id == "view.newWindow" {
+            return Err("This host keeps one window for each editing document.".into());
+        }
+        // The engine checks its clean revision; the UI additionally owns
+        // unconfirmed saves and comment text not yet committed to that model.
+        if id == "document.restoreSnapshot" && (self.document_unsaved_by_id(document) || self.document_has_comment_drafts(document)) {
+            return Err("Finish or save the existing work before recovering a document.".into());
+        }
+        Ok(())
+    }
+
+    fn host_defaults_result(&mut self, params: &Value) -> Result<Value, String> {
+        if self.services.host_document.is_none() {
+            return Err("Host document coordination is unavailable.".into());
+        }
+        self.status(if params.get("saved").and_then(Value::as_bool) == Some(true) {
+            "Default formatting saved to your account for new blank documents."
+        } else {
+            "Default formatting was not confirmed saved. Review the account error and retry."
+        });
+        Ok(json!({}))
+    }
+
+    pub(crate) fn request_host_document(&self, command: &str, params: Value) -> Result<Value, String> {
+        let host = self.services.host_document.as_ref().ok_or("Host document coordination is unavailable.")?;
+        host(&crate::HostDocumentRequest {
+            document: self.session.document_id().to_string(),
+            revision: self.session.rev().to_string(),
+            command: command.to_string(),
+            params,
+        })?;
+        Ok(json!({"hostRequested":true}))
+    }
+
     /// Submit the selected print job; the implementation lives beside its localized controls.
     fn print_to_system(&mut self, p: &Value) -> Result<Value, String> {
-        self.print_document = Some(self.session.document_id());
-        printing::submit(self, p)
+        let result = printing::submit(self, p);
+        if result.is_ok() {
+            self.print_document = Some(self.session.document_id());
+        }
+        result
     }
 
     /// File › Options › General › Make WordCraft the default…: hand over to the host's
@@ -1400,6 +1571,13 @@ pub(crate) fn works_without_document(id: &str) -> bool {
             | "file.newFromTemplate"
             | "file.listTemplates"
             | "file.open"
+            // Restoring a host checkpoint opens a document from the empty
+            // startup window; it must not require one to be open already.
+            | "document.restoreSnapshot"
+            // Account defaults must be loaded before blank New, while the
+            // hosted startup window still has no document to edit.
+            | "design.loadDefaults"
+            | "design.validateDefaults"
             | "file.close"
             | "file.options"
             | "file.setAuthor"
@@ -1459,6 +1637,7 @@ fn flushes_comment_drafts(id: &str, params: &Value) -> bool {
             | "file.saveAs"
             | "file.saveTemplate"
             | "file.open"
+            | "file.exportCopy"
             | "file.exportPdf"
             | "file.exportPng"
             | "file.print"

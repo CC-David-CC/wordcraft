@@ -45,6 +45,18 @@ impl WordApp {
 pub fn inspect(app: &mut WordApp, ctx: &egui::Context) -> Value {
     let r = ctx.input_for(app.active_viewport(), |i| i.content_rect());
     let caret = crate::canvas::caret_screen(app).map(|(p, h)| json!({"x": p.x, "y": p.y, "h": h}));
+    let document_states: Vec<Value> = app
+        .session
+        .documents()
+        .into_iter()
+        .map(|document| {
+            let unsaved = app.document_unsaved_by_id(document.id) || app.document_has_comment_drafts(document.id);
+            let revision = app.session.with_document(document.id, |session| session.rev()).ok();
+            json!({"id": document.id, "revision": revision, "unsaved": unsaved})
+        })
+        .collect();
+    let unsaved_documents: Vec<Value> = document_states.iter().filter(|state| state["unsaved"] == true).map(|state| state["id"].clone()).collect();
+    let host_document_state = app.host_document_state();
     let rect = |r: egui::Rect| [r.left(), r.top(), r.width(), r.height()];
     // PLAN: assumed `Label::as_str` and `Tone: Debug` (sh.A3 `status_message`, expiry handled there)
     let status = app.status_message().map(|m| json!({"text": m.text.as_str(), "tone": format!("{:?}", m.tone).to_lowercase()}));
@@ -67,9 +79,16 @@ pub fn inspect(app: &mut WordApp, ctx: &egui::Context) -> Value {
         "focused": app.canvas.focused(ctx),
         "title": app.title_stem(),
         "status": status,
-        "dirty": app.session.dirty,
+        "dirty": app.document_unsaved() || app.document_has_comment_drafts(app.session.document_id()),
+        "pendingSaves": app.saves_in_flight.iter().filter(|save| save.document == app.session.document_id()).count(),
         "document": app.session.document_id(),
         "documents": app.session.documents(),
+        "documentStates": document_states,
+        "unsavedDocuments": unsaved_documents,
+        "hostDocumentVersion": 1,
+        "hostDocumentState": host_document_state,
+        "hostPaused": app.host_pause.is_some(),
+        "hostOwnsDocuments": app.services.host_document.is_some(),
         "perf": {"frameMs": app.frame_ms, "layoutMs": app.session.layout().ms},
         "agentLink": agent_link(app),
     })
@@ -204,6 +223,11 @@ fn handle_in(app: &mut WordApp, doc: u64, method: &str, p: &Value) -> Reply {
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
             if id.starts_with("ui.") {
                 return err(format!("`{id}` works on the window: make the document active first (view.switchWindows {{\"id\": {doc}}})"));
+            }
+            // The engine cannot see a parked view's unconfirmed save or
+            // comment field. Recovery must not replace that UI-owned work.
+            if let Err(error) = app.check_document_operation(id, doc) {
+                return err(error);
             }
             // Close, with the same guard as the window's: unsaved changes need `force`.
             if id == "file.close" {
@@ -374,6 +398,16 @@ fn clipboard(ctx: &egui::Context, p: &Value) -> Reply {
 
 fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     let p = &req.params;
+    if app.host_pause.is_some()
+        && !matches!(req.method.as_str(), "ui.inspect" | "document.inspect" | "engine.commands")
+        && !(matches!(req.method.as_str(), "engine.execute" | "command")
+            && matches!(
+                p.get("command").or(p.get("id")).and_then(Value::as_str),
+                Some("ui.hostPause" | "document.inspect" | "document.recoverySnapshot")
+            ))
+    {
+        return err("This document window is paused while the host ends the session.");
+    }
     if DOC_METHODS.contains(&req.method.as_str()) {
         match addressed(app, p) {
             Ok(Some(doc)) => return handle_in(app, doc, &req.method, p),
@@ -399,8 +433,13 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) 
         }
         "engine.commands" => {
             let reg = app.session.registry.clone();
-            let mut commands: Vec<Value> = reg.all().iter()
-                .map(|c| json!({"id": c.id, "label": c.label, "location": c.location, "shortcut": c.shortcut, "params": c.params, "enabled": app.session.why_disabled(c.id).is_none()}))
+            let mut commands: Vec<Value> = reg
+                .all()
+                .iter()
+                .map(|c| {
+                    json!({"id": c.id, "label": c.label, "location": c.location, "shortcut": c.shortcut, "params": c.params,
+                    "enabled": app.session.why_disabled(c.id).is_none() && !(app.services.host_document.is_some() && c.id == "view.newWindow")})
+                })
                 .collect();
             commands.extend(crate::printing::commands(app));
             let search = s("search").unwrap_or("").to_ascii_lowercase();

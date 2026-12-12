@@ -11,6 +11,10 @@ plan/
 /.claude/
 /target-*/
 /craft-fonts/
+
+/webos/__pycache__/
+
+/webos/tests/__pycache__/
 /.nightly-tools
 /.nightly-input
 /craft-i18n

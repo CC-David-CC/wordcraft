@@ -46,7 +46,7 @@ impl Session {
     /// The view's options [`Session::layout`] lays the pages out with: the view, and the width
     /// and height of the page the continuous views lay out on.
     pub(crate) fn view_layout_options(&self) -> LayoutOptions {
-        let mode = if self.view.read_mode { ViewMode::Read } else { self.view.mode };
+        let mode = if self.view.read_mode { ViewMode::Read } else { self.view.editing_mode() };
         let width = match mode {
             ViewMode::Read => self.view.read_width,
             ViewMode::Web => self.view.web_width,

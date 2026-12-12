@@ -2,8 +2,9 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use craft::font_manager::Catalog;
+use craft::font_manager::craft_font_catalog::Limits;
 use craft::font_manager::picker::{FontPicker, FontPickerKind, FontPickerOutput, FontPickerSettings, MissingAdvice};
+use craft::font_manager::{Catalog, Source};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::runtime::env::Label;
 use egui::Ui;
@@ -131,7 +132,19 @@ impl WordApp {
         if let Some(catalog) = &self.font_catalog {
             return Arc::clone(catalog);
         }
-        Arc::clone(Catalog::global())
+        static REGISTERED: OnceLock<()> = OnceLock::new();
+        let catalog = Catalog::global();
+        REGISTERED.get_or_init(|| {
+            let limits = Limits::default();
+            let bundled = wordcraft_fonts::bundled().iter().copied();
+            let craft = wordcraft_fonts::CRAFT_FONTS.iter().map(|font| font.bytes);
+            for bytes in bundled.chain(craft) {
+                if let Err(error) = catalog.add_bytes(bytes.to_vec(), Source::Bundled, &limits) {
+                    log::warn!("Could not list a bundled WordCraft font: {error}");
+                }
+            }
+        });
+        Arc::clone(catalog)
     }
 
     /// The font pickers' remembered state: stars and the one recent-fonts list.

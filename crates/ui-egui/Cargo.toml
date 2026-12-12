@@ -59,6 +59,8 @@ craft = { workspace = true, features = ["dialogs", "update"] }
 js-sys = "0.3"
 
 [dev-dependencies]
+# The UI facade re-exports the fixture APIs when its testing feature is active.
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84", features = ["testing"] }
 cfb = { workspace = true }
 # Producer tests simulate a globally exhausted IME revision allocator through the engine's
 # explicit test-support feature; production builds of this crate never enable it.

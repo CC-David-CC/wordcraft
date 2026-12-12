@@ -87,11 +87,15 @@ fn rename(s: &mut Session, v: &Value) -> CmdResult {
 /// `file.newFromTemplate` and `file.saveTemplate` are registered in [`super::tools::specs`].
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::new("document.recoverySnapshot", "Capture Document Recovery", "Host", crate::recovery::snapshot)
+            .params("{} (explicit bounded rich-document checkpoint; does not save the file)").pure(),
+        CommandSpec::new("document.restoreSnapshot", "Restore Document Recovery", "Host", crate::recovery::restore_snapshot)
+            .params(r#"{"version":1,"data":string,"expectedRevision":string,"sourcePath"?:string} (replaces an unchanged clean target; always unsaved)"#).pure(),
         CommandSpec::new("file.rename", "Rename Document", "File › Info", rename).params(r#"{"name": string (document name; its extension is kept, so the name may be given with or without it)}"#).pure(),
         CommandSpec::new("file.new", "New", "File", new).key("Mod+N").params(r#"{"template"?: "blank|sample|letter|resume|report"}"#).pure(),
         CommandSpec::new("file.open", "Open", "File", open)
             .key("Mod+O / Mod+F12 / Mod+Alt+F2")
-            .params(r#"{"path": string, "data"?: base64 (the file's bytes; `path` then only names it), "password"?: string (for a password-protected Word or OpenDocument text file)}"#)
+            .params(r#"{"path": string, "data"?: base64 (the file's bytes; `path` then only names it), "unsaved"?: bool (bytes imported without a saved source; requires data), "password"?: string (for a password-protected Word or OpenDocument text file)}"#)
             .pure(),
         CommandSpec::new("file.save", "Save", "File", save)
             .key("Mod+S / Shift+F12 / Alt+Shift+F2")
@@ -102,6 +106,9 @@ pub fn specs() -> Vec<CommandSpec> {
         // to undo; it marks the document as changed itself.
         CommandSpec::new("file.encrypt", "Encrypt with Password", "File › Info › Protect Document", encrypt)
             .params(r#"{"password": string (Word packages and OpenDocument text files (.odt, .ott) are saved encrypted with it; a save in another format is refused, a `copy` is not) | null or "" (saved unencrypted)}"#)
+            .pure(),
+        CommandSpec::new("file.exportCopy", "Export Copy", "File › Export", export_copy)
+            .params(r#"{"path": string, "format"?: "wordml2003" | "flatopc"}"#)
             .pure(),
         CommandSpec::new("file.exportPdf", "Export PDF", "File › Export", |s, v| {
             // No path (the command search, say): the app asks where to save, as File › Export
@@ -234,6 +241,14 @@ fn new(s: &mut Session, v: &Value) -> CmdResult {
 /// that is already open becomes the active document instead (`"alreadyOpen": true`). The file
 /// replaces an untouched blank document; otherwise it opens beside the open documents.
 fn open(s: &mut Session, v: &Value) -> CmdResult {
+    let unsaved = match v.get("unsaved") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(CmdError::Params("`unsaved` must be a boolean".into())),
+    };
+    if unsaved && p::str(v, "data").is_none() {
+        return Err(CmdError::Params("An unsaved import requires explicit file bytes".into()));
+    }
     let Some(path) = p::str(v, "path") else {
         s.push_ui_request(json!({"open": "openFile"}));
         return sel_result(s);
@@ -272,8 +287,14 @@ fn open(s: &mut Session, v: &Value) -> CmdResult {
     if encrypted {
         s.password = password.map(crate::io::Password::new);
     }
+    if unsaved {
+        // A device import is content, not an account-file binding. Native Save
+        // must ask for a destination, and close/recovery must treat it as work.
+        s.path = None;
+        s.dirty = true;
+    }
     Ok(
-        json!({"path": path, "paragraphs": s.doc.paragraph_count(), "words": s.doc.word_count(), "encrypted": encrypted, "alreadyOpen": false, "id": s.document_id()}),
+        json!({"path": s.path, "paragraphs": s.doc.paragraph_count(), "words": s.doc.word_count(), "encrypted": encrypted, "alreadyOpen": false, "id": s.document_id()}),
     )
 }
 
@@ -533,6 +554,19 @@ fn save_as(s: &mut Session, v: &Value) -> CmdResult {
         return Ok(json!({"saved": false}));
     }
     save(s, v)
+}
+
+fn export_copy(s: &mut Session, v: &Value) -> CmdResult {
+    let path = p::req_str(v, "path")?;
+    let destination = std::path::Path::new(path);
+    if s.path.as_deref() == Some(destination) {
+        return Err(CmdError::Params("Export requires a different destination from the open document".into()));
+    }
+    let opts = export_options(s, v);
+    let copy = super::insert::saved_copy(s);
+    let password = s.password.as_ref().map(crate::io::Password::as_str);
+    crate::io::save_path_with(destination, copy.as_ref().unwrap_or(&s.doc), password, &opts).map_err(CmdError::Failed)?;
+    Ok(json!({"path": path, "exported": true}))
 }
 
 /// How a copy is written: Print Markup from the command's `markup`, else the File › Print

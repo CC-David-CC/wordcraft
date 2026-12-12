@@ -171,6 +171,7 @@ impl Session {
             also_selected,
             member: None,
             prefs: Prefs::default(),
+            default_formatting: None,
             system_region: Default::default(),
             keymap: craft_keymap::Overrides::default(),
             findings: None,

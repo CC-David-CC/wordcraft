@@ -31,6 +31,39 @@ use crate::WordApp;
 
 /// Fills the shell's title slot: the title bar, and what its title and Close report.
 pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
+    if super::compact(ui) && app.has_document() {
+        ui.horizontal_wrapped(|ui| {
+            Button::command(CommandRef::with_params("ui.backstage", json!({"value": true, "page": "home"}))).label(tl!("File").to_string()).show(ui);
+            Button::command(CommandRef::new("file.save")).label(tl!("Save").to_string()).show(ui);
+            let more = Button::new(tl!("Tools").to_string()).show(ui);
+            // Use the button's activation so a completed touch opens the same menu as a mouse click.
+            if more.clicks > 0 {
+                app.chrome.compact_tools = !app.chrome.compact_tools;
+            }
+            let compact_paper = &mut app.chrome.compact_paper;
+            Menu::new(tl!("Tools").to_string()).opened_by(&more.response, Trigger::Manual).open(Bind::bound(&mut app.chrome.compact_tools)).show(
+                ui,
+                |ui, _| {
+                    for (id, label) in [
+                        ("edit.undo", tl!("Undo")),
+                        ("edit.redo", tl!("Redo")),
+                        ("format.bold", tl!("Bold")),
+                        ("format.italic", tl!("Italic")),
+                        ("format.underline", tl!("Underline")),
+                        ("edit.find", tl!("Find")),
+                    ] {
+                        MenuItem::command(CommandRef::new(id)).label(label.to_string()).show(ui);
+                    }
+                    let label = if *compact_paper { tl!("Wrap text to window") } else { tl!("Show print layout") };
+                    if MenuItem::new(label.to_string()).show(ui).ran {
+                        *compact_paper = !*compact_paper;
+                    }
+                },
+            );
+        });
+        return;
+    }
+    app.chrome.compact_tools = false;
     let title = if app.has_document() {
         let state = if app.session.dirty {
             tl!("Edited")
@@ -258,45 +291,9 @@ fn qat_menu(app: &mut WordApp, ui: &mut Ui) -> egui::Rect {
     out.response.rect
 }
 
-/// Solid accent pill look for the full title bar Discord button (#656, #7311).
-fn discord_pill_look(tokens: &Tokens) -> VariantLook {
-    VariantLook::of(Emphasis::Solid, Tone::Accent, tokens).radius(RadiusStep::Pill)
-}
-
-/// Solid accent look for the compact icon-only Discord button when the title bar narrows (#5886, #7311).
-fn discord_icon_look(tokens: &Tokens) -> VariantLook {
-    VariantLook::of(Emphasis::Solid, Tone::Accent, tokens)
-}
-
-const DISCORD_PILL: CustomVariant = CustomVariant::new::<ButtonStyleKey>("wordcraft.discord-pill", discord_pill_look);
-const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wordcraft.discord-icon", discord_icon_look);
-
-/// Search, the community button and the account, at the end of the bar; returns the rect they took. In a narrow
-/// window they give way by `step` (#5886, as the old bar's fit): at 1 the Discord button drops its label, at 2 the
-/// search shows its magnifier alone as well.
+/// Search and the account at the end of the bar. At the most compact step, search shows the magnifier alone.
 fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
-    let mut rects = vec![super::search::show(app, ui, step >= 2)];
-    if app.ui.show_discord {
-        let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
-        let clicked = if step >= 1 {
-            let out = IconButton::new(IconId::new("discordPill"))
-                .label(tl!("Discord").to_string())
-                .variant(Variant::Custom(DISCORD_ICON))
-                .glyphs(GlyphRole::Tool)
-                .tooltip(tip)
-                .show(ui);
-            rects.push(out.response.rect);
-            out.response.clicked()
-        } else {
-            let out =
-                Button::new(tl!("Discord").to_string()).icon(IconId::new("discordPill")).variant(Variant::Custom(DISCORD_PILL)).tooltip(tip).show(ui);
-            rects.push(out.response.rect);
-            out.clicked()
-        };
-        if clicked {
-            let _ = app.run("ui.discord", json!({}));
-        }
-    }
+    let mut rects = vec![super::search::show(app, ui, step >= 1)];
     let initials: String = app.session.user_initials().chars().take(2).collect();
     let out = Avatar::new(app.session.author.clone())
         .initials(initials)

@@ -1058,6 +1058,18 @@ fn paste_button_face_and_arrow_are_separate_buttons() {
 }
 
 #[test]
+fn design_font_choices_only_offer_available_heading_and_body_fonts() {
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+    let choices = super::design::font_choices(&mut app);
+    let db = wordcraft_fonts::FontDb::global();
+    assert!(choices.iter().any(|(_, heading, body)| heading == "Source Sans 3" && body == "Source Sans 3"));
+    for (label, heading, body) in choices {
+        assert!(db.has_family(&heading), "{label} heading is unavailable: {heading}");
+        assert!(db.has_family(&body), "{label} body is unavailable: {body}");
+    }
+}
+
+#[test]
 fn table_styles_gallery_uses_large_landscape_thumbnails() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{By, Queryable};
