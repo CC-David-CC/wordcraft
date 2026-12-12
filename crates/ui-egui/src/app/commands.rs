@@ -318,6 +318,14 @@ impl WordApp {
         Ok(name)
     }
 
+    fn apply_autosave_setting(&mut self, params: &Value) -> Result<Value, String> {
+        let result = self.set_autosave(params);
+        if let Err(message) = &result {
+            self.status(message.clone());
+        }
+        result
+    }
+
     fn dispatch_document_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
         self.clear_command_targets(id);
         if let Some(error) = self.document_required_error(id) {
@@ -340,11 +348,7 @@ impl WordApp {
             return Err(e.into());
         }
         if id == "file.autosave" {
-            let r = self.set_autosave(&params);
-            if let Err(e) = &r {
-                self.status(e.clone());
-            }
-            return r;
+            return self.apply_autosave_setting(&params);
         }
         if let Some(r) = table_pen::toggle(self, id, &params) {
             return r;

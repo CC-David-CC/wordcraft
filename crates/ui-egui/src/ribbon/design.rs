@@ -62,12 +62,17 @@ pub(super) fn design(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                 crate::tl!("Theme Fonts"),
                 Some("design.themeFonts"),
                 |ui, _| {
-                    // The menu already scrolls long lists.
-                    {
+                    if app.services.host_document.is_some() {
+                        // The hosted menu only offers fonts installed in this workspace.
                         for (label, heading, body) in font_choices(app) {
                             MenuItem::command(CommandRef::with_params("design.themeFonts", json!({"heading": heading, "body": body})))
                                 .label(label)
                                 .show(ui);
+                        }
+                    } else {
+                        for (name, h, b, _) in wordcraft_engine::cmd::design::THEMES {
+                            let label = format!("{}: {h} / {b}", crate::tl!(name));
+                            MenuItem::command(CommandRef::with_params("design.themeFonts", json!({"heading": h, "body": b}))).label(label).show(ui);
                         }
                     }
                 },
