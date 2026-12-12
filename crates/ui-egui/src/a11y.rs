@@ -538,7 +538,7 @@ mod tests {
             })
             .collect();
         assert_eq!(heading_texts, ["Title here\n", "Section here\n"]);
-        assert!(texts(tree, accesskit::Role::Paragraph).contains(&"Read this link\n".to_string()), "{:?}", texts(tree, accesskit::Role::Paragraph));
+        assert!(texts(tree, accesskit::Role::Paragraph).iter().any(|i| i == "Read this link\n"), "{:?}", texts(tree, accesskit::Role::Paragraph));
         assert_eq!(texts(tree, accesskit::Role::Link), ["link"]);
         let links = tree.with_role(role(accesskit::Role::Link));
         assert_eq!(tree.url_of(links[0]), Some("https://example.com"));
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(tree.with_role(role(accesskit::Role::Cell)).len(), 4);
         // The cells come in the order the nodes were made, which is not a reading order the framework
         // promises; the typed cell is among them with its text and paragraph mark.
-        assert!(texts(tree, accesskit::Role::Cell).contains(&"Cell A\n".to_string()), "{:?}", texts(tree, accesskit::Role::Cell));
+        assert!(texts(tree, accesskit::Role::Cell).iter().any(|i| i == "Cell A\n"), "{:?}", texts(tree, accesskit::Role::Cell));
         for run in tree.with_role(role(accesskit::Role::TextRun)) {
             assert!(tree.bounds_of(run).is_some(), "{:?}", tree.value_of(run));
         }

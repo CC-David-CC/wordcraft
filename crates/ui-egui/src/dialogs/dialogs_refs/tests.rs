@@ -58,10 +58,10 @@ fn caption_dialog_numbers_with_chapters() {
     f.text = "Growth".into();
     assert_eq!(f.preview(), "Plate 1.A");
     a.run("references.caption", f.params()).unwrap();
-    assert!(instrs(&a).contains(&"SEQ Plate \\* ALPHABETIC \\s 1".to_string()), "{:?}", instrs(&a));
+    assert!(instrs(&a).iter().any(|i| i == "SEQ Plate \\* ALPHABETIC \\s 1"), "{:?}", instrs(&a));
     assert!(a.session.doc.plain_text(StoryRef::Body).contains("Plate 1.A: Growth"));
     // The label is offered next time and saved with the preferences.
-    assert!(CaptionForm::read(&a).labels.contains(&"Plate".to_string()));
+    assert!(CaptionForm::read(&a).labels.iter().any(|i| i == "Plate"));
     assert_eq!(a.prefs().caption_labels, vec!["Plate".to_string()]);
 }
 
@@ -218,7 +218,7 @@ fn cross_reference_dialog_offers_custom_caption_labels() {
     assert_eq!(types(&a), ["heading", "bookmark", "equation", "figure", "table"]);
     // Made in the Caption dialog but not used yet: listed, with nothing to pick.
     a.ui.caption_labels.push("Plate".into());
-    assert!(types(&a).contains(&"label:Plate".to_string()));
+    assert!(types(&a).iter().any(|i: &String| i == "label:Plate"));
     assert_eq!(CrossRefForm::read(&a, "label:Plate").params(), None);
     // A document's own captions bring theirs, once, and Figure stays the built-in one.
     a.ui.caption_labels.clear();
@@ -283,7 +283,7 @@ fn index_and_mark_entry_dialogs_write_switches() {
     m.subentry = "firing".into();
     m.italic = true;
     a.run("references.markEntry", m.params(false)).unwrap();
-    assert!(instrs(&a).contains(&"XE \"Kilns:firing\" \\i".to_string()), "{:?}", instrs(&a));
+    assert!(instrs(&a).iter().any(|i| i == "XE \"Kilns:firing\" \\i"), "{:?}", instrs(&a));
     a.run("caret.docEnd", json!({})).unwrap();
     assert_eq!(a.run("references.index", json!({})).unwrap(), json!({"pending": "index"}));
     let mut f = form::<IndexForm>(&a);
@@ -291,7 +291,7 @@ fn index_and_mark_entry_dialogs_write_switches() {
     f.kind = "runIn".into();
     f.right_align = true;
     a.run("references.index", f.params()).unwrap();
-    assert!(instrs(&a).contains(&"INDEX \\h \"A\" \\c \"2\" \\e \"\t\" \\r".to_string()), "{:?}", instrs(&a));
+    assert!(instrs(&a).iter().any(|i| i == "INDEX \\h \"A\" \\c \"2\" \\e \"\t\" \\r"), "{:?}", instrs(&a));
     assert_eq!(IndexForm::read(&mut a), f, "the dialog shows the index's settings");
 }
 
@@ -530,7 +530,7 @@ fn table_of_figures_dialog_picks_the_caption_label() {
     h.run_steps(3);
     assert!(!is_open::<FiguresForm>(h.state()), "OK closes the dialog");
     let mut a = h.into_state();
-    assert!(instrs(&a).contains(&r#"TOC \c "Table""#.to_string()), "{:?}", instrs(&a));
+    assert!(instrs(&a).iter().any(|i| i == r#"TOC \c "Table""#), "{:?}", instrs(&a));
     let entries: Vec<(String, Option<wordcraft_doc::props::TabLeader>)> = a
         .session
         .doc
@@ -548,7 +548,7 @@ fn table_of_figures_dialog_picks_the_caption_label() {
     f.include_label = false;
     f.right_align = false;
     a.run("references.tableOfFigures", f.params()).unwrap();
-    assert!(instrs(&a).contains(&r#"TOC \a "Specimen" \p " ""#.to_string()), "{:?}", instrs(&a));
+    assert!(instrs(&a).iter().any(|i| i == r#"TOC \a "Specimen" \p " ""#), "{:?}", instrs(&a));
     assert!(a.session.doc.plain_text(StoryRef::Body).contains("Rock 1"));
 }
 

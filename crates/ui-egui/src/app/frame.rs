@@ -116,7 +116,7 @@ impl WordApp {
         let mode = self.screen_mode();
         let dropped = self.ribbon_dropped;
         let key = self.windows.window_key();
-        let compact = chrome::compact(ui);
+        let compact = self.services.host_document.is_some() && chrome::compact(ui);
         self.session.view.compact_wrap = compact && !self.chrome.compact_paper;
         let ribbon_out = std::cell::RefCell::new(None);
         let shell = AppShell::new(key)

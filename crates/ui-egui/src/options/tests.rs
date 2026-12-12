@@ -537,7 +537,7 @@ fn a_bound_custom_dictionary_does_not_restore_saved_backup_words() {
 
     let mut a = app();
     a.apply_prefs(saved);
-    assert!(!wordcraft_engine::proof::user_dictionary().contains(&"zqxbackupword".to_string()), "backup words stay out of memory");
+    assert!(!wordcraft_engine::proof::user_dictionary().iter().any(|i| i == "zqxbackupword"), "backup words stay out of memory");
     assert_eq!(a.session.prefs.custom_dictionary.as_deref(), Some("/nonexistent/custom.dic"), "the file setting is kept");
 }
 

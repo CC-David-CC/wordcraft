@@ -687,6 +687,7 @@ fn community_navigation_is_confined_to_about() {
 #[test]
 fn help_ribbon_and_title_bar_have_no_discord_control() {
     let mut a = app();
+    a.services.host_document = Some(Box::new(|_| Ok(())));
     a.run("ui.backstage", json!({"value": false})).unwrap();
     a.run("ui.tab", json!({"tab": "Help"})).unwrap();
     let mut h = harness(a);
@@ -2954,7 +2955,7 @@ impl WebSaves {
     }
 
     fn confirm_path(&self, id: PickId, path: &str) {
-        assert!(self.0.answer_to(id, Picked::Paths(vec![path.into()])), "save {id:?} was open");
+        assert!(self.0.answer_to(id, Picked::Saved { path: path.into(), file_type: None }), "save {id:?} was open");
     }
 
     /// Ends save `id`.

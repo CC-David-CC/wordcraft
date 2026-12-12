@@ -30,7 +30,7 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
     if !app.has_document() {
         return;
     }
-    if super::compact(ui) {
+    if app.services.host_document.is_some() && super::compact(ui) {
         Bar::new(tl!("Status Bar").to_string(), BarKind::Status).show(ui, |ui, _| {
             if let Some(message) = app.status_message() {
                 let text = message.text.clone();

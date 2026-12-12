@@ -344,11 +344,11 @@ impl HostedFiles {
         reply.result = Some(if !reply.document_save {
             Picked::Downloaded(reply.name.clone())
         } else if let Some(path) = path {
-            Picked::Paths(vec![path])
+            Picked::Saved { path, file_type: None }
         } else if reply.canonical {
             Picked::Failed("Host save result has no canonical source path.".into())
         } else {
-            Picked::Paths(vec![PathBuf::from(&reply.name)])
+            Picked::Saved { path: PathBuf::from(&reply.name), file_type: None }
         });
     }
 }
