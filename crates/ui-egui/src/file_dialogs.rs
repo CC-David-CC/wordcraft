@@ -666,7 +666,10 @@ impl WordApp {
     pub(crate) fn export_dialog(&mut self, ext: &str) {
         let req = self.export_request(ext);
         if self.browser_saves() {
-            let name = req.file_name.clone().expect("export has a suggested name");
+            let Some(name) = req.file_name.clone() else {
+                self.fail_export(tl!("Export requires a suggested file name.").to_string());
+                return;
+            };
             let result = if self.services.host_document.is_some() {
                 self.request_host_document("file.exportCopy", export_copy_params(ext, name))
             } else {

@@ -996,7 +996,7 @@ fn modify_style_font_box_finds_the_family() {
     let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
         |ui, app: &mut WordApp| {
             let ctx = ui.ctx().clone();
-            crate::test_harness::driver_logic(&ctx, app);
+            crate::test_harness::logic(&ctx, app);
             app.ui(ui);
         },
         app,

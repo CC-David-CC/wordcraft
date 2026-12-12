@@ -500,7 +500,7 @@ mod tests {
             let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 1200.0)).build_ui_state(
                 |ui, app: &mut WordApp| {
                     let ctx = ui.ctx().clone();
-                    crate::test_harness::driver_logic(&ctx, app);
+                    crate::test_harness::logic(&ctx, app);
                     export_formats(app, ui);
                 },
                 WordApp::new(session, Services::default()).with_host(Arc::new(host)),

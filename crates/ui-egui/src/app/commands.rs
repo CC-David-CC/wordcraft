@@ -264,16 +264,24 @@ impl WordApp {
         }
     }
 
+    fn request_account_defaults(&mut self, id: &str) -> Result<Value, String> {
+        if let Some(error) = self.document_required_error(id) {
+            return Err(error);
+        }
+        let defaults = self.session.run("design.defaultSnapshot", &json!({})).map_err(|e| e.to_string())?;
+        let result = self.request_host_document(id, json!({"defaults":defaults}))?;
+        self.status("Saving default formatting to your account…");
+        Ok(result)
+    }
+
+    fn uses_account_defaults(&self, id: &str, params: &Value) -> bool {
+        id == "design.setDefault" && self.services.host_document.is_some() && params.get("scope").is_none_or(|s| s.is_null() || s == "new")
+    }
+
     fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
         self.check_document_operation(id, self.session.document_id())?;
-        if id == "design.setDefault" && self.services.host_document.is_some() && params.get("scope").is_none_or(|s| s.is_null() || s == "new") {
-            if let Some(error) = self.document_required_error(id) {
-                return Err(error);
-            }
-            let defaults = self.session.run("design.defaultSnapshot", &json!({})).map_err(|e| e.to_string())?;
-            let result = self.request_host_document(id, json!({"defaults":defaults}))?;
-            self.status("Saving default formatting to your account…");
-            return Ok(result);
+        if self.uses_account_defaults(id, &params) {
+            return self.request_account_defaults(id);
         }
         if id == "document.recoverySnapshot" {
             if let Some(error) = self.document_required_error(id) {
