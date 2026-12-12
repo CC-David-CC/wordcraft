@@ -318,6 +318,20 @@ impl WordApp {
         Ok(name)
     }
 
+    fn run_tool_command(&mut self, id: &str, params: &Value) -> Option<Result<Value, String>> {
+        if let Some(r) = table_pen::toggle(self, id, params) {
+            return Some(r);
+        }
+        let ctx = self.ctx.clone();
+        if let Some(r) = zotero::command(self, id, params, ctx.as_ref()) {
+            if let Err(e) = &r {
+                self.status(e.clone());
+            }
+            return Some(r);
+        }
+        None
+    }
+
     fn apply_autosave_setting(&mut self, params: &Value) -> Result<Value, String> {
         let result = self.set_autosave(params);
         if let Err(message) = &result {
@@ -350,15 +364,9 @@ impl WordApp {
         if id == "file.autosave" {
             return self.apply_autosave_setting(&params);
         }
-        if let Some(r) = table_pen::toggle(self, id, &params) {
-            return r;
-        }
         let ctx = self.ctx.clone();
-        if let Some(r) = zotero::command(self, id, &params, ctx.as_ref()) {
-            if let Err(e) = &r {
-                self.status(e.clone());
-            }
-            return r;
+        if let Some(result) = self.run_tool_command(id, &params) {
+            return result;
         }
         // The browser and the account host both complete saves through the same pending-write queue.
         if self.browser_saves()
