@@ -10,7 +10,8 @@ class Element extends EventTarget {
   dataset = {};
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) {this.children = children;}
-  setAttribute() {}
+  attributes = new Map();
+  setAttribute(key, value) { this.attributes.set(key, value); }
   remove() {}
   showModal() {}
   close() {}
@@ -19,7 +20,7 @@ class Element extends EventTarget {
   get lastElementChild() { return this.children.at(-1); }
 }
 
-async function fixture({authorize: policy, dirty = false, write, read, list, hostResult, snapshot, inspectDocument, selection, canvas, profileId = '', allowFailure = false, activateFile, openFile, newDocument, recovery = null, resource = null} = {}) {
+async function fixture({storage, recover, temporary = false, authorize: policy, dirty = false, write, read, list, hostResult, snapshot, inspectDocument, selection, canvas, profileId = '', allowFailure = false, activateFile, openFile, newDocument, recovery = null, resource = null} = {}) {
   const origin = 'https://example.test', authority = Object.freeze({}), window = new EventTarget();
   const calls = [], writes = [], decisions = [], replies = [], body = new Element();
   let frame, saveId = 0, stateDirty = dirty, pendingSaves = 0, stateRevision = dirty ? 1 : 0;
@@ -42,6 +43,7 @@ async function fixture({authorize: policy, dirty = false, write, read, list, hos
       if(method==='engine.execute'&&args.command==='text.insert'){stateDirty=true;stateRevision++;}
       if(method==='engine.execute'&&args.command==='document.recoverySnapshot')return snapshot?snapshot(String(stateRevision)):{version:1,revision:String(stateRevision),data:'opaque native model '+stateRevision};
       if(method==='engine.execute'&&args.command==='file.open')return {id:1};
+      if(method==='engine.execute'&&args.command==='document.restoreSnapshot'){stateDirty=true;return {id:1,saved:false};}
       if(method==='engine.execute'&&args.command==='design.defaultSnapshot')return {version:1,styles:{styles:[]},majorFont:'Inter',minorFont:'Source Sans 3',themeColors:[[1,2,3]]};
       if(method==='engine.execute'&&args.command==='design.validateDefaults')return args.params;
       if(method==='engine.execute'&&args.command==='ui.hostDefaultsResult'&&hostResult)return hostResult(args.params);
@@ -80,9 +82,15 @@ async function fixture({authorize: policy, dirty = false, write, read, list, hos
   await module.evaluate();
   const view = module.namespace.mount({instanceId: 'view-1', sessionId: 'session-1', url: '/editor', authority,
     resource,recovery,activateFile,openFile,newDocument,profileId,
-    files: {check() {},async list(path){return list?list(path):{entries:[]};},async mkdir(){},async read(path){return read?read(path):{sha256:resource?.sha256||'b'.repeat(64),data:new Uint8Array([1])};},async version(){return {sha256:'b'.repeat(64)};},async write(path, bytes, previous) { writes.push({path, bytes, previous}); return write ? write(path,bytes,previous) : {sha256: 'a'.repeat(64)}; }},
+    files: storage ?? {temporary, check() {},async list(path){return list?list(path):{entries:[]};},async mkdir(){},async read(path){return read?read(path):{sha256:resource?.sha256||'b'.repeat(64),data:new Uint8Array([1])};},async version(){return {sha256:'b'.repeat(64)};},async write(path, bytes, previous) { writes.push({path, bytes, previous}); return write ? write(path,bytes,previous) : {sha256: 'a'.repeat(64)}; }},
     authorize: async (candidate, request) => { decisions.push({candidate, request: structuredClone(request)}); return policy ? policy(candidate, request, authority) : candidate === authority; }});
-  emit({type: 'wordcraft:ready'}); if(allowFailure)await view.ready.catch(()=>{});else await view.ready; const startupCalls=structuredClone(calls);calls.length = 0; decisions.length = 0;
+  emit({type: 'wordcraft:ready'});
+  if (recover) {
+    await new Promise(resolve => setImmediate(resolve));
+    const dialog = view.element.lastElementChild;
+    dialog.children.at(-1).children.find(n => n.textContent === 'Recover draft').dispatchEvent(new Event('click'));
+  }
+  if(allowFailure)await view.ready.catch(()=>{});else await view.ready; const startupCalls=structuredClone(calls);calls.length = 0; decisions.length = 0;
   return {view, authority, calls, startupCalls, decisions, writes, replies, body, emit,
     request: {instanceId: 'view-1', sessionId: 'session-1', documentId: '1', resourceId: resource?.path||'draft:1', command: 'text.insert', args: {text: 'authorized text'}}};
 }
@@ -425,4 +433,132 @@ test('a selected page accepts dictation after the launcher takes focus, and a ri
   pointerDown({target,clientX:40,clientY:20});
   await assert.rejects(frame.codiVoiceCapture().insert('on the ribbon'),/selection changed/);
   assert.equal(f.calls.filter(c=>c.args.command==='text.insert').length,1);
+});
+
+for (const temporary of [true, false]) {
+  test(`document prompts describe ${temporary ? 'this tab' : 'account storage'}`, async t => {
+    const resource = {path:'Documents/Handover.docx',sha256:'b'.repeat(64)};
+    const f = await fixture({resource, temporary, list: () => new Promise(() => {})});
+    t.after(() => f.view.dispose());
+    const status = f.view.element.children[1].children[0].textContent;
+    assert.ok(status.includes(resource.path));
+    assert.match(status, temporary ? /Opened temporary file.*Download.*Files/ : /Opened account file/);
+    const dialogFor = async command => {
+      f.emit({type:'wordcraft:document-request', document:'1', revision:'0', command, params:{}});
+      await new Promise(resolve => setImmediate(resolve));
+      return f.view.element.lastElementChild;
+    };
+    const save = await dialogFor('file.saveAs');
+    const label = save.querySelector('label');
+    assert.equal(label.textContent, temporary ? 'File path in this tab' : 'Account file path');
+    assert.equal(label.querySelector('input').attributes.get('aria-label'), label.textContent);
+    save.dispatchEvent(new Event('cancel'));
+    await new Promise(resolve => setImmediate(resolve));
+    const open = await dialogFor('file.open');
+    assert.equal(open.querySelector('h2').textContent, temporary ? 'Open a file in this tab' : 'Open account document');
+    assert.equal(open.children[1].children[3].textContent, temporary ? 'Loading files in this tab…' : 'Loading account files…');
+    open.dispatchEvent(new Event('cancel'));
+    await new Promise(resolve => setImmediate(resolve));
+    const path = 'Documents/Updated.docx';
+    await f.view.execute({...f.request, command:'file.saveAs', args:{path}}, f.authority);
+    const saved = f.view.element.children[1].children[0].textContent;
+    assert.ok(saved.includes(path));
+    assert.match(saved, temporary ? /Saved in this tab.*Download.*Files/ : /Saved to your account/);
+  });
+}
+
+// Exercise the shared storage implementation when running from a WebOS checkout.
+// WEBOS_TEMPORARY_FILES is the absolute path to storage/browser/temporary-files.mjs.
+if (process.env.WEBOS_TEMPORARY_FILES) {
+  const {createTemporaryFiles} = await import(process.env.WEBOS_TEMPORARY_FILES);
+  test('renaming and replacing identical guest bytes cannot redirect WordCraft saves or stale opens', async t => {
+    const {files} = createTemporaryFiles(() => true);
+    const path = 'Documents/Handover.docx', renamed = 'Documents/Renamed.docx';
+    const bytes = new Uint8Array([10, 20]);
+    const resource = {path, ...await files.write(path, bytes)};
+    const f = await fixture({resource, dirty:true, storage:files});
+    t.after(() => f.view.dispose());
+    await files.rename(path, renamed, resource.sha256, {previousRevision:resource.acceptedRevision});
+    const replacement = await files.write(path, bytes);
+    assert.equal(resource.sha256, replacement.sha256);
+    assert.notEqual(resource.acceptedRevision, replacement.acceptedRevision);
+    const save = () => f.view.execute({...f.request,command:'file.save',args:{path}},f.authority);
+    await assert.rejects(save(), {status:409});
+    assert.equal(f.replies.at(-1).type, 'wordcraft:save-failed');
+    assert.equal(f.view.lifecycle.snapshot().dirty, true);
+    assert.equal(f.view.fileBinding.snapshot().acceptedRevision, resource.acceptedRevision);
+    assert.deepEqual(await files.version(path), replacement);
+    assert.deepEqual((await files.read(renamed)).data, bytes);
+    for (const restore of [false,true]) {
+      const stale = await fixture({storage:files,resource:{...resource,restore},allowFailure:true});
+      t.after(() => stale.view.dispose());
+      await assert.rejects(stale.view.ready,/changed before opening/i);
+      assert.equal(stale.startupCalls.some(call => call.args?.command==='file.open'),false);
+    }
+    const copy = 'Documents/Rescued.docx';
+    await f.view.execute({...f.request,command:'file.saveAs',args:{path:copy}},f.authority);
+    const first = await files.version(copy);
+    assert.equal(f.view.fileBinding.snapshot().acceptedRevision,first.acceptedRevision);
+    const seen = [];
+    f.view.fileBinding.subscribe(binding => seen.push(binding));
+    await f.view.execute({...f.request,resourceId:copy,command:'file.save',args:{path:copy}},f.authority);
+    const second = await files.version(copy);
+    assert.equal(first.sha256,second.sha256);
+    assert.notEqual(first.acceptedRevision,second.acceptedRevision);
+    assert.equal(seen.at(-1).acceptedRevision,second.acceptedRevision);
+    assert.deepEqual(await files.version(path),replacement);
+    const layout = await fixture({storage:files,resource:{path,restore:true}});
+    t.after(() => layout.view.dispose());
+    assert.equal(layout.view.fileBinding.snapshot().acceptedRevision, replacement.acceptedRevision);
+  });
+}
+
+test('recovery retains its original pin and requires a fresh name for stale or legacy drafts', async t => {
+  const path='Documents/Report.docx', sha256='a'.repeat(64);
+  const acceptedRevision=webcrypto.randomUUID()+'.1', next=webcrypto.randomUUID()+'.2';
+  for (const pin of [undefined,webcrypto.randomUUID()+'.1',acceptedRevision]) {
+    const snapshot={version:1,data:'synthetic draft',revision:'12'};
+    const loaded={path,revision:sha256,acceptedRevision:pin,snapshot};
+    const captures=[],writes=[];
+    const recovery={async load(){return loaded;},async write(d){captures.push(d);},async clear(){},close(){}};
+    const storage={check(){},async version(){return {sha256,acceptedRevision};},async write(destination,bytes,previous,options){
+      writes.push({destination,previous,options});return {sha256,acceptedRevision:next};
+    }};
+    const f=await fixture({recover:true,recovery,storage,resource:{path,restore:true}});
+    t.after(()=>f.view.dispose());
+    assert.equal((await f.view.inspect()).needsCopy,pin!==acceptedRevision);
+    await f.view.checkpoint();
+    assert.equal(captures.at(-1).acceptedRevision,pin);
+    const save=()=>f.view.execute({...f.request,command:'file.save',args:{path}},f.authority);
+    if (pin!==acceptedRevision) {
+      await assert.rejects(save(),/Use Save As/);
+      assert.equal(writes.length,0);
+      const copy='Documents/Copy.docx';
+      await f.view.execute({...f.request,command:'file.saveAs',args:{path:copy}},f.authority);
+      assert.equal(writes[0].destination,copy);
+      assert.equal(writes[0].previous,null);
+      assert.equal(Object.hasOwn(writes[0].options,'previousRevision'),false);
+    } else {
+      await save();
+      assert.equal(writes[0].previous,sha256);
+      assert.equal(writes[0].options.previousRevision,pin);
+    }
+    assert.equal(f.view.fileBinding.snapshot().acceptedRevision,next);
+    assert.equal((await f.view.inspect()).needsCopy,false);
+  }
+});
+
+test('opening passes storage identity and requires matching content and pin together',async t=>{
+  const path='Documents/Lab.docx', sha256='b'.repeat(64), acceptedRevision=webcrypto.randomUUID()+'.4';
+  const storage={check(){},async version(){return {sha256,acceptedRevision};},async read(){return {data:new Uint8Array(2),sha256,acceptedRevision};}};
+  const resource={path,sha256,acceptedRevision};
+  const f=await fixture({resource,storage,openFile:file=>file});
+  t.after(()=>f.view.dispose());
+  const target=await f.view.execute({...f.request,command:'file.open',args:{path:'Documents/Other.docx'}},f.authority);
+  assert.deepEqual({...target},{...resource,path:'Documents/Other.docx'});
+  for (const changed of [{sha256:'a'.repeat(64)},{acceptedRevision:webcrypto.randomUUID()+'.4'}]) {
+    const stale=await fixture({resource:{...resource,...changed},storage,allowFailure:true});
+    t.after(()=>stale.view.dispose());
+    await assert.rejects(stale.view.ready,/changed before opening/);
+  }
 });

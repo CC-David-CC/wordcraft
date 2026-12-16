@@ -4,6 +4,13 @@ import {canonicalPath, createDialogs} from './dialogs.mjs';
 const MAX_FILE = 128 * 1024 * 1024;
 const decimal = value => typeof value === 'string' && /^[0-9]+$/.test(value);
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+// Storage clients that support revision pins distinguish identical bytes at a reused path.
+function identity(path, version) {
+  const {sha256, acceptedRevision} = version ?? {};
+  if (!digest(sha256) || (acceptedRevision !== undefined && (typeof acceptedRevision !== 'string' ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[1-9][0-9]{0,18}$/.test(acceptedRevision)))) throw Error('Invalid file revision.');
+  return {path, sha256, ...(acceptedRevision ? {acceptedRevision} : {})};
+}
 const validName = name => typeof name === 'string' && name.length > 0 && name.length <= 255 && !name.startsWith('.') && !/[\x00-\x1f/\\]/.test(name);
 const base64 = bytes => { const parts = []; for (let i = 0; i < bytes.length; i += 24576) { let text = ''; for (const value of bytes.subarray(i, i + 24576)) text += String.fromCharCode(value); parts.push(btoa(text)); } return parts.join(''); };
 
@@ -12,6 +19,7 @@ import {DEFAULTS_PATH, encodeDefaults, readDefaults, writeDefaults} from './defa
 export function mount({instanceId, sessionId, resource = null, imported = null, template = 'blank', recoveryAsCopy = false, profileId = '', files, authority, authorize, recovery = null,
   openFile, activateFile, newDocument, importDocument, closeView, displayName = '', url, signal: parentSignal}) {
   if (!instanceId || !sessionId || !files || typeof authorize !== 'function') throw TypeError('WordCraft requires explicit instance/session identity, Storage and authorization.');
+  if(resource)resource={...resource};
   const source = new URL(url, location.href); if (source.origin !== location.origin) throw Error('This WordCraft integration requires same-origin trusted code.');
   source.searchParams.set('host', 'parent'); source.searchParams.set('author', displayName); source.searchParams.set('documentHost', '1');
   if (/^[A-Za-z0-9_:-]{1,256}$/.test(profileId)) source.searchParams.set('hostProfile', profileId);
@@ -31,13 +39,13 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   const ready = new Promise((resolve, reject) => {readyResolve = resolve; readyReject = reject}); ready.catch(() => {});
   const check = () => { if (disposed || abort.signal.aborted) throw new DOMException('Editor view closed.', 'AbortError'); files.check(); };
   const api = () => { check(); const value = frame.contentWindow?.wordcraft; if (!value || typeof value.request !== 'function') throw Error('WordCraft command interface unavailable.'); return value; };
-  const dialogs = createDialogs({element, signal: abort.signal, check, onChange: () => changed(),
+  const dialogs = createDialogs({element, temporary: files.temporary, signal: abort.signal, check, onChange: () => changed(),
     onClose(kind){if(kind==='path'&&!disposed&&loaded&&!paused){try{focusEditor();}catch(error){notify(error);}}}
   });
   const activeState = () => nativeState?.documents.find(document => document.id === currentDocument);
   const dirty = () => loaded && !!nativeState?.documents.some(document => document.dirty);
   const pending = () => pendingDocuments.size > 0 || !!nativeState?.documents.some(document => document.pendingSaves > 0) || commandPending > 0 || initializing || dialogs.active;
-  const bindingSnapshot = () => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, loaded});};
+  const bindingSnapshot = () => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, acceptedRevision: binding?.acceptedRevision, loaded});};
   let lastBinding = '';
   function publish(observers,value) {
     for(const listener of [...observers]){
@@ -98,7 +106,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           // in flight. Recapture instead of attaching old content to its new base.
           if(bindings.get(documentId)!==binding){checkpointRequested=true;continue;}
           recoveryNotice('writing','Updating local recovery…');
-          await recovery.write({path:binding?.path??null,revision:binding?.sha256??null,snapshot});check();written=true;
+          await recovery.write({path:binding?.path??null,revision:binding?.sha256??null,acceptedRevision:binding?.acceptedRevision,snapshot});check();written=true;
         }
         lastCheckpoint=Date.now();
       }while(checkpointRequested&&!disposed);
@@ -140,7 +148,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if(!loaded||!decimal(documentId)||documentId!==currentDocument||!decimal(message.revision)||!validName(message.name)||!(message.bytes instanceof ArrayBuffer)||message.bytes.byteLength>MAX_FILE||typeof message.saveAs!=='boolean'||typeof message.documentSave!=='boolean'||!['file.save','file.saveAs','file.exportCopy','file.exportPdf','file.exportPng','file.printPdf'].includes(message.operation))throw Error('Invalid identified WordCraft save.');
       const original=bindings.get(documentId),resourceId=original?.path||'draft:'+documentId;
       if(await authorize(authority,{instanceId,sessionId,documentId,operation:message.operation,resourceId})!==true)throw Error('Save is not authorized.');
-      check();if((bindings.get(documentId)?.path||'draft:'+documentId)!==resourceId)throw Error('Document resource changed during save authorization.');
+      check();if(bindings.get(documentId)!==original||currentDocument!==documentId)throw Error('Document resource changed during save authorization.');
       if(paused||pendingDocuments.has(documentId))throw Error('Wait for the pending document operation before saving.');
       pendingDocuments.add(documentId);admitted=true;changed();
       let destination=typeof message.path==='string'?canonicalPath(message.path):null;
@@ -152,12 +160,14 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if(message.operation==='file.exportCopy'&&(message.documentSave||destination===original?.path))throw Error('Choose a different account path for the exported copy.');
       if(needsCopy&&destination===original?.path)throw Error('The saved base changed or could not be verified. Use Save As to keep this recovered copy.');
       status.textContent=(files.temporary ? 'Saving in this tab…' : 'Saving to your account…');
-      const saved=await files.write(destination,new Blob([message.bytes]),destination===original?.path?original.sha256:null,{signal:abort.signal});check();
-      if(!digest(saved?.sha256))throw Error('Server save confirmation is invalid.');
-      if(message.documentSave){bindings.set(documentId,{path:destination,sha256:saved.sha256});needsCopy=false;changed();}
-      status.textContent=(files.temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+destination;
+      const base=destination===original?.path ? original : null;
+      const options={signal:abort.signal,...(base?.acceptedRevision ? {previousRevision:base.acceptedRevision} : {})};
+      const saved=identity(destination,await files.write(destination,new Blob([message.bytes]),base?.sha256??null,options));check();
+      if(base?.acceptedRevision&&!saved.acceptedRevision)throw Error('Save did not confirm the new file revision. Refresh Files before continuing.');
+      if(message.documentSave){bindings.set(documentId,saved);needsCopy=false;changed();}
+      status.textContent=files.temporary ? 'Saved in this tab: '+destination+'. Download a copy from Files before leaving.' : 'Saved to your account: '+destination;
       reply(message.documentSave?'wordcraft:save-result':'wordcraft:saved',{id,...(message.documentSave?{path:destination}:{})});
-      done.resolve({status:'saved',path:destination,sha256:saved.sha256,committed:true,documentSave:message.documentSave});
+      done.resolve({status:'saved',...saved,committed:true,documentSave:message.documentSave});
       void settleSave().then(()=>checkpoint()).catch(notify);
     }catch(error){if(!disposed){status.textContent=error.message+(error.outcome==='unknown'?' The server outcome is unknown; check the file before retrying.':'');reply('wordcraft:save-failed',{id,error:status.textContent});}done.reject(error);}
     finally {if(admitted)pendingDocuments.delete(documentId);if(!disposed)changed();}
@@ -173,8 +183,8 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     canonicalPath(path);check();
     if(activateFile?.({path}))return {status:'activated',path};
     if(typeof openFile!=='function')throw Error('The Desktop account-open service is unavailable.');
-    const version=await files.version(path);check();if(!digest(version.sha256))throw Error('Invalid account-file revision.');
-    return openFile({path,sha256:version.sha256});
+    const version=await files.version(path);check();
+    return openFile(identity(path,version));
   }
   async function hostAction(command,params={}) {
     check();if(paused||!loaded)throw Error('WordCraft document is unavailable.');
@@ -246,7 +256,14 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       let draft=null;
       if(recovery){try{draft=await recovery.load();check();}catch(error){check();recoveryNotice('failed','Local recovery unavailable: '+error.message);}}
       if(draft){
-        let changedBase=false;if(draft.path){try{changedBase=(await files.version(draft.path)).sha256!==draft.revision;}catch{changedBase=true;}check();}
+        let changedBase=false;
+        if(draft.path){
+          try {
+            const current=identity(draft.path,await files.version(draft.path));
+            changedBase=current.sha256!==draft.revision||current.acceptedRevision!==draft.acceptedRevision;
+          }catch{changedBase=true;}
+          check();
+        }
         const choice=await dialogs.recover(draft.path,changedBase);check();
         if(!choice){deferredRecovery=true;phase='recovery';retryButton.textContent='Recover draft';retryButton.hidden=false;status.textContent='Local draft retained. Choose Recover draft to review it.';readyResolve();return;}
         deferredRecovery=false;
@@ -254,19 +271,24 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           const initial=activeState();
           const result=await api().request('engine.execute',{command:'document.restoreSnapshot',params:{version:draft.snapshot.version,data:draft.snapshot.data,expectedRevision:initial.revision,sourcePath:recoveryAsCopy?null:draft.path},doc:Number(currentDocument)});check();
           if(!Number.isSafeInteger(result.id)||result.saved!==false)throw Error('Invalid native recovery result.');
-          currentDocument=String(result.id);if(draft.path&&!recoveryAsCopy)bindings.set(currentDocument,{path:draft.path,sha256:draft.revision});needsCopy=changedBase&&!recoveryAsCopy;
+          currentDocument=String(result.id);if(draft.path&&!recoveryAsCopy)bindings.set(currentDocument,identity(draft.path,{sha256:draft.revision,acceptedRevision:draft.acceptedRevision}));needsCopy=changedBase&&!recoveryAsCopy;
           status.textContent=needsCopy?'Recovered local draft. The saved file changed or is unavailable; use Save As.':'Recovered local draft. Changes are not saved to your account.';
         } else {await recovery.clear();check();draft=null;}
       }
       if(!draft){
         if(resource){
           canonicalPath(resource.path);if(!resource.restore&&!digest(resource.sha256))throw Error('An exact account file identity and revision are required.');
-          const opened=await files.read(resource.path);check();if(!digest(opened.sha256))throw Error('Invalid server file revision.');
-          if(!resource.restore&&opened.sha256!==resource.sha256)throw Error('This file changed before opening. Refresh Files and open it again.');
+          const opened=await files.read(resource.path);check();
+          const binding=identity(resource.path,opened);
+          if((resource.sha256!=null&&binding.sha256!==resource.sha256)||
+             (resource.acceptedRevision!=null&&binding.acceptedRevision!==resource.acceptedRevision)) {
+            throw Error('This file changed before opening. Refresh Files and open it again.');
+          }
           const bytes=opened.data instanceof Blob?new Uint8Array(await opened.data.arrayBuffer()):opened.data;check();
           const result=await api().request('engine.execute',{command:'file.open',params:{path:resource.path,data:base64(bytes)}});check();
           if(!Number.isSafeInteger(result.id))throw Error('WordCraft did not identify the opened document.');
-          currentDocument=String(result.id);bindings.set(currentDocument,{path:resource.path,sha256:opened.sha256});status.textContent='Opened account file: '+resource.path;
+          currentDocument=String(result.id);bindings.set(currentDocument,binding);
+          status.textContent=files.temporary ? 'Opened temporary file: '+resource.path+'. Download a copy from Files before leaving this tab.' : 'Opened account file: '+resource.path;
         }else if(imported){
           if(!validName(imported.name)||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX_FILE/3)*4)throw Error('Invalid document import.');
           await api().request('engine.execute',{command:'file.open',params:{path:imported.name,data:imported.data,unsaved:true}});check();
@@ -276,7 +298,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
             const defaults=await readDefaults(files,check);check();
             if(defaults){await api().request('engine.execute',{command:'design.loadDefaults',params:defaults.value});check();}
           }
-          await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(files.temporary ? 'New temporary document. Save to Files in this tab. Register to keep it before leaving.' : 'New document; not saved to your account.');
+          await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(files.temporary ? 'New temporary document. Save to Files in this tab and download a copy before leaving.' : 'New document; not saved to your account.');
         }
       }
       await api().execute('ui.backstage',{value:false});check();await refresh();loaded=true;phase='ready';frame.inert=false;clearTimeout(startup);changed();readyResolve();
@@ -291,9 +313,9 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     const raw=JSON.stringify(request);if(typeof raw!=='string'||raw.length>65536)throw Error('Command request exceeds the bounded metadata contract.');const captured=JSON.parse(raw);
     if(!loaded)await ready;check();
     if(!loaded||captured.instanceId!==instanceId||captured.sessionId!==sessionId||captured.documentId!==currentDocument||!decimal(captured.documentId)||typeof captured.command!=='string')throw Error('Exact current editor instance, session and document target required.');
-    const resourceId=bindings.get(currentDocument)?.path||'draft:'+currentDocument;
+    const binding=bindings.get(currentDocument),resourceId=binding?.path||'draft:'+currentDocument;
     if(captured.resourceId!==resourceId||await authorize(candidate,{instanceId,sessionId,documentId:captured.documentId,resourceId,operation:captured.command})!==true)throw Error('Document operation is unavailable or denied.');check();
-    if((bindings.get(currentDocument)?.path||'draft:'+currentDocument)!==resourceId||captured.documentId!==currentDocument)throw Error('Document resource changed while authorization was pending.');
+    if(bindings.get(currentDocument)!==binding||captured.documentId!==currentDocument)throw Error('Document resource changed while authorization was pending.');
     const args=captured.args||{},command=captured.command;if(!Number.isSafeInteger(Number(currentDocument)))throw Error('Invalid document identity.');
     if(command==='document.inspect'){
       const result=await api().request('document.inspect',{...args,doc:Number(currentDocument)});check();return result;

@@ -31,3 +31,12 @@ test('invalid identities/formats are refused and unbound drafts remain distinct 
   for(const value of [draft('x'),draft('x'),draft('x')].map((v,i)=>{if(i===0)v.path='../Report.docx';if(i===1)v.snapshot.version=2;if(i===2)v.revision=null;return v;}))assert.throws(()=>captureDraft(value),/Invalid/);
   assert.deepEqual(captureDraft({path:null,revision:null,snapshot:{version:1,data:'rich',revision:'4'}}),{path:null,revision:null,snapshot:{version:1,data:'rich',revision:'4'}});
 });
+
+test('only valid revision pins on bound drafts survive recovery', () => {
+  const value = {...draft('dirty'), acceptedRevision:crypto.randomUUID()+'.17'};
+  assert.deepEqual(captureDraft(value), value);
+  for (const acceptedRevision of [null, 'not-a-revision', crypto.randomUUID()+'.0', {}]) {
+    assert.throws(() => captureDraft({...value,acceptedRevision}), /Invalid/);
+  }
+  assert.throws(() => captureDraft({...value,path:null,revision:null}), /Invalid/);
+});
