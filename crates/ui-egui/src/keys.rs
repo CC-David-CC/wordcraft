@@ -24,24 +24,58 @@ pub use shortcuts::{combo, key_name};
 pub struct BrowserInput {
     pending: std::collections::VecDeque<egui::Event>,
     target: Option<(u64, u64)>,
+    primary_held: bool,
+    released_selection: Option<(u64, wordcraft_engine::Selection)>,
 }
 
 impl BrowserInput {
     /// Run immediately after before_input, so the previous pass's commands have taken effect.
     pub fn prepare(&mut self, app: &WordApp, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
-        if self.pending.is_empty() && !events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.command)) {
+        // The framework can deliver a tap's release a pass later than raw input. Remember
+        // the physical button here so typing in that interval isn't treated as a held drag.
+        let mut held = self.primary_held;
+        for event in events.iter() {
+            match event {
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => self.primary_held = *pressed,
+                egui::Event::WindowFocused(false) => self.primary_held = false,
+                _ => {}
+            }
+        }
+        let dragging = app.canvas.text_dragging();
+        if !dragging
+            && self.pending.is_empty()
+            && !events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.command))
+        {
             return;
         }
         let target = (app.windows.shown(), app.session.document_id());
-        if self.target.take() != Some(target) {
+        let cancelled = events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false) | egui::Event::PointerButton { pressed: true, .. }));
+        let moved = self.released_selection.take().is_some_and(|(rev, sel)| rev != app.session.rev() || sel != app.session.sel || cancelled);
+        if self.target.take() != Some(target) || moved {
             self.pending.clear();
         }
         if !app.document_is_paste_target(ctx) {
             self.pending.clear();
             return;
         }
+        // A touch can deliver both pointer and touch releases. The page tool consumes one
+        // gesture phase per pass and claims Space while dragging. Let it finish the release
+        // before the following typing, including any composition and shortcuts in that batch.
         self.pending.extend(events.drain(..));
         while let Some(event) = self.pending.pop_front() {
+            if dragging && !cancelled {
+                match &event {
+                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => held = *pressed,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Ime(_) if !held => {
+                        self.pending.push_front(event);
+                        self.target = Some(target);
+                        self.released_selection = Some((app.session.rev(), app.session.sel.clone()));
+                        ctx.request_repaint();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
             let boundary = match &event {
                 egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.command && !modifiers.alt => {
                     // Settle document navigation before a following Space can be routed as
