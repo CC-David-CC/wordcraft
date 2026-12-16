@@ -28,6 +28,16 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   status.className = 'webos-wordcraft-status'; status.setAttribute('role', 'status'); recoveryStatus.className = 'webos-wordcraft-recovery'; recoveryStatus.setAttribute('role', 'status');
   statusBar.className = 'webos-wordcraft-statusbar'; statusBar.append(status, recoveryStatus);
   let guestPath;
+  function syncGuestPath() {
+    if (!guestPath) return;
+    const path = guestPath.textContent;
+    const message = status.textContent;
+    // Details expands the entire status. Only add the last agreed path when
+    // it would otherwise be absent, for example after an unsuccessful Save As.
+    guestPath.hidden = statusBar.dataset.details !== 'true' || !path ||
+      message === 'Opened temporary file: '+path || message === 'Saved in this tab: '+path ||
+      message.startsWith('Could not open '+path+': ');
+  }
   if (files.temporary) {
     const details = document.createElement('button'), warning = document.createElement('div');
     guestPath = document.createElement('bdi');
@@ -44,7 +54,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       const expanded = statusBar.dataset.details !== 'true';
       statusBar.dataset.details = String(expanded);
       details.setAttribute('aria-expanded', String(expanded));
-      guestPath.hidden = !expanded;
+      syncGuestPath();
     });
     statusBar.append(details, warning, guestPath);
   }
@@ -52,7 +62,11 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   const abort = new AbortController(), bindings = new Map(), completions = new Map(), pendingDocuments = new Set(), listeners = new Set(), bindingListeners = new Set();
   // Truncation is presentation only: hover and assistive technology retain the
   // complete current messages, including asynchronous failures and save results.
-  const messageTitles = new MutationObserver(() => {status.title = status.textContent; recoveryStatus.title = recoveryStatus.textContent;});
+  const messageTitles = new MutationObserver(() => {
+    status.title = status.textContent;
+    recoveryStatus.title = recoveryStatus.textContent;
+    syncGuestPath();
+  });
   for (const node of [status, recoveryStatus]) messageTitles.observe(node, {childList:true, characterData:true, subtree:true});
   let disposed = false, phase = 'loading', loadError = '', currentDocument = null, nativeState = null, nativeFingerprint = '', lifecycleRevision = 0, loaded = false,
     readyResolve, readyReject, initializing = false, nativeReady = false, paused = false, lease = null, closeIntent = null, timer,
@@ -78,7 +92,10 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     const binding = bindingSnapshot(), fingerprint = JSON.stringify(binding);
     if (fingerprint !== lastBinding) {
       lastBinding = fingerprint;
-      if (guestPath) guestPath.textContent = binding.path || (!loaded && resource?.path) || '';
+      if (guestPath) {
+        guestPath.textContent = binding.path || (!loaded && resource?.path) || '';
+        syncGuestPath();
+      }
       publish(bindingListeners,binding);
     }
     publish(listeners);

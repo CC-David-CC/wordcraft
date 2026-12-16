@@ -466,6 +466,7 @@ for (const temporary of [true, false]) {
       details.dispatchEvent(new Event('click'));
       assert.equal(details.attributes.get('aria-expanded'), 'true');
       assert.equal(path.textContent, resource.path);
+      assert.equal(path.hidden, true, 'expanded status already includes this path');
     }
     assert.ok(status.includes(resource.path));
     assert.match(status, temporary ? /Opened temporary file/ : /Opened account file/);
