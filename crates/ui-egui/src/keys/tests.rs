@@ -1666,3 +1666,97 @@ fn browser_batch_older_typing_precedes_new_arrivals() {
     let body = doc.para_at(&wordcraft_doc::Pos::body(1, 0)).unwrap();
     assert!(body.run_ranges().all(|(_, props)| props.bold != Some(true)));
 }
+
+/// The mobile browser reports a touch as both pointer down/up and touch start/end.
+fn page_press(h: &mut H, input: &mut BrowserInput, repeated: bool) -> egui::Event {
+    for _ in 0..5 {
+        browser_frame(h, input, Vec::new());
+    }
+    let caret = h.state_mut().session.layout().caret(&wordcraft_doc::Pos::body(0, 0)).unwrap();
+    let pos = crate::canvas::page_to_screen(h.state_mut(), caret.page, caret.x as f32 + 10., caret.top + caret.height * 0.5).unwrap();
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    browser_frame(h, input, vec![egui::Event::PointerMoved(pos), button(true)]);
+    if repeated {
+        browser_frame(h, input, vec![button(true), button(false)]);
+    }
+    assert!(h.state().canvas.focused(&h.ctx));
+    button(false)
+}
+
+/// Printable keys carry both Key and Text, while browser insertion of é carries Text alone.
+fn typing(s: &str) -> Vec<egui::Event> {
+    let mut events = Vec::new();
+    for ch in s.chars() {
+        let key = if ch == ' ' { Some(Key::Space) } else { Key::from_name(&ch.to_ascii_uppercase().to_string()) };
+        if let Some(k) = key {
+            events.push(key_event(k, true, Modifiers::NONE));
+        }
+        events.push(egui::Event::Text(ch.to_string()));
+        if let Some(k) = key {
+            events.push(key_event(k, false, Modifiers::NONE));
+        }
+    }
+    events
+}
+
+#[test]
+fn browser_batch_typing_immediately_after_page_release() {
+    for (first, next) in [("Café costs", " A B"), ("Caf", "é costs"), ("Café", " costs"), ("Cafe costs", " A B")] {
+        let mut h = alt_frame_app();
+        let mut input = BrowserInput::default();
+        let release = page_press(&mut h, &mut input, true);
+        // The final touch release can be delivered alongside this typing, or the browser
+        // can have already delivered the pointer release at the end of the previous batch.
+        let mut batch = if first == "Cafe costs" { Vec::new() } else { vec![release, egui::Event::PointerGone] };
+        batch.extend(typing(first));
+        browser_frame(&mut h, &mut input, batch);
+        browser_frame(&mut h, &mut input, typing(next));
+        let mut second = vec![key_event(Key::Enter, true, Modifiers::NONE), key_event(Key::Enter, false, Modifiers::NONE)];
+        second.extend(typing("A éA"));
+        browser_frame(&mut h, &mut input, second);
+        for _ in 0..4 {
+            browser_frame(&mut h, &mut input, Vec::new());
+        }
+        assert_eq!(body(h.state()), format!("{first}{next}\nA éA"));
+        assert!(input.pending.is_empty());
+    }
+}
+
+#[test]
+fn browser_batch_selection_space_stays_with_a_held_gesture() {
+    let mut h = alt_frame_app();
+    let mut input = BrowserInput::default();
+    let up = page_press(&mut h, &mut input, false);
+    browser_frame(&mut h, &mut input, typing(" "));
+    assert!(input.pending.is_empty());
+    browser_frame(&mut h, &mut input, vec![up]);
+    browser_frame(&mut h, &mut input, Vec::new());
+    assert_eq!(body(h.state()), "");
+}
+
+#[test]
+fn browser_batch_release_never_replays_after_focus_document_or_selection_change() {
+    for case in ["blur", "document", "caret", "toolbar"] {
+        let mut h = alt_frame_app();
+        let mut input = BrowserInput::default();
+        run(&mut h, "text.insert", json!({"text":"Original"}));
+        let mut batch = vec![page_press(&mut h, &mut input, false)];
+        batch.extend(typing(" A"));
+        browser_frame(&mut h, &mut input, batch);
+        assert!(!input.pending.is_empty(), "{case}");
+        let mut incoming = Vec::new();
+        match case {
+            "blur" => incoming.push(egui::Event::WindowFocused(false)),
+            "document" => {
+                h.state_mut().session.add_document(wordcraft_doc::Document::from_text("Another"));
+            }
+            "caret" => caret(&mut h, 8),
+            _ => h.state_mut().ui.backstage = true,
+        }
+        let original = body(h.state());
+        input.prepare(h.state(), &h.ctx, &mut incoming);
+        assert!(input.pending.is_empty());
+        assert!(!incoming.iter().any(|e| matches!(e, egui::Event::Text(_))));
+        assert_eq!(body(h.state()), original);
+    }
+}

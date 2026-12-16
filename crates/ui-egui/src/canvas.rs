@@ -328,6 +328,11 @@ impl CanvasState {
         };
     }
 
+    /// The page still owns a text-selection gesture until the tool processes its release.
+    pub(crate) fn text_dragging(&self) -> bool {
+        self.dragging
+    }
+
     /// Stop a text-selection drag when the pointer gesture becomes an object drag.
     pub(crate) fn cancel_text_drag(&mut self) {
         self.dragging = false;
