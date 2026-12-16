@@ -435,14 +435,40 @@ test('a selected page accepts dictation after the launcher takes focus, and a ri
   assert.equal(f.calls.filter(c=>c.args.command==='text.insert').length,1);
 });
 
+test('guest warning remains separate from a failed save and the last confirmed path', async t => {
+  const resource = {path:'Drafts/Original.docx',sha256:'b'.repeat(64)};
+  const f = await fixture({resource, temporary:true, write:async () => {throw Error('No space left.');}});
+  t.after(() => f.view.dispose());
+  const [status,,details,warning,path] = f.view.element.children[1].children;
+  const message = warning.textContent;
+  await assert.rejects(f.view.execute({...f.request,command:'file.saveAs',args:{path:'Other.docx'}},f.authority), /No space left/);
+  assert.equal(status.textContent, 'No space left.');
+  assert.equal(warning.textContent, message);
+  details.dispatchEvent(new Event('click'));
+  assert.equal(path.textContent, resource.path);
+  assert.equal(path.hidden, false);
+  details.dispatchEvent(new Event('click'));
+  assert.equal(path.hidden, true);
+});
+
 for (const temporary of [true, false]) {
   test(`document prompts describe ${temporary ? 'this tab' : 'account storage'}`, async t => {
     const resource = {path:'Documents/Handover.docx',sha256:'b'.repeat(64)};
     const f = await fixture({resource, temporary, list: () => new Promise(() => {})});
     t.after(() => f.view.dispose());
-    const status = f.view.element.children[1].children[0].textContent;
+    const bar = f.view.element.children[1];
+    const status = bar.children[0].textContent;
+    assert.equal(bar.children.length, temporary ? 5 : 2);
+    if (temporary) {
+      const [, , details, warning, path] = bar.children;
+      assert.match(warning.textContent, /Only in this tab.*download from Files before closing/i);
+      assert.equal(details.attributes.get('aria-expanded'), 'false');
+      details.dispatchEvent(new Event('click'));
+      assert.equal(details.attributes.get('aria-expanded'), 'true');
+      assert.equal(path.textContent, resource.path);
+    }
     assert.ok(status.includes(resource.path));
-    assert.match(status, temporary ? /Opened temporary file.*Download.*Files/ : /Opened account file/);
+    assert.match(status, temporary ? /Opened temporary file/ : /Opened account file/);
     const dialogFor = async command => {
       f.emit({type:'wordcraft:document-request', document:'1', revision:'0', command, params:{}});
       await new Promise(resolve => setImmediate(resolve));
@@ -463,7 +489,11 @@ for (const temporary of [true, false]) {
     await f.view.execute({...f.request, command:'file.saveAs', args:{path}}, f.authority);
     const saved = f.view.element.children[1].children[0].textContent;
     assert.ok(saved.includes(path));
-    assert.match(saved, temporary ? /Saved in this tab.*Download.*Files/ : /Saved to your account/);
+    if (temporary) {
+      assert.equal(bar.children[4].textContent, path);
+      assert.match(bar.children[3].textContent, /download from Files before closing/i);
+    }
+    assert.match(saved, temporary ? /Saved in this tab/ : /Saved to your account/);
   });
 }
 

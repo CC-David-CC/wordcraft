@@ -27,6 +27,27 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   element.className = 'webos-wordcraft'; frame.title = 'WordCraft document'; frame.allow = 'clipboard-read; clipboard-write';
   status.className = 'webos-wordcraft-status'; status.setAttribute('role', 'status'); recoveryStatus.className = 'webos-wordcraft-recovery'; recoveryStatus.setAttribute('role', 'status');
   statusBar.className = 'webos-wordcraft-statusbar'; statusBar.append(status, recoveryStatus);
+  let guestPath;
+  if (files.temporary) {
+    const details = document.createElement('button'), warning = document.createElement('div');
+    guestPath = document.createElement('bdi');
+    guestPath.className = 'webos-wordcraft-path';
+    guestPath.hidden = true;
+    guestPath.textContent = resource?.path || '';
+    warning.className = 'webos-wordcraft-tab-warning';
+    warning.textContent = 'Only in this tab. Save, then download from Files before closing.';
+    details.type = 'button';
+    details.textContent = 'Details';
+    details.setAttribute('aria-expanded', 'false');
+    statusBar.dataset.details = 'false';
+    details.addEventListener('click', () => {
+      const expanded = statusBar.dataset.details !== 'true';
+      statusBar.dataset.details = String(expanded);
+      details.setAttribute('aria-expanded', String(expanded));
+      guestPath.hidden = !expanded;
+    });
+    statusBar.append(details, warning, guestPath);
+  }
   retryButton.type = 'button'; retryButton.textContent = 'Retry'; retryButton.hidden = true; element.append(frame, statusBar, retryButton);
   const abort = new AbortController(), bindings = new Map(), completions = new Map(), pendingDocuments = new Set(), listeners = new Set(), bindingListeners = new Set();
   // Truncation is presentation only: hover and assistive technology retain the
@@ -55,7 +76,11 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   function changed({invalidateClose = true} = {}) {
     if (disposed) return; lifecycleRevision++; if (invalidateClose) closeIntent = null;
     const binding = bindingSnapshot(), fingerprint = JSON.stringify(binding);
-    if (fingerprint !== lastBinding) {lastBinding = fingerprint; publish(bindingListeners,binding);}
+    if (fingerprint !== lastBinding) {
+      lastBinding = fingerprint;
+      if (guestPath) guestPath.textContent = binding.path || (!loaded && resource?.path) || '';
+      publish(bindingListeners,binding);
+    }
     publish(listeners);
   }
   function applyState(value) {
@@ -165,7 +190,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       const saved=identity(destination,await files.write(destination,new Blob([message.bytes]),base?.sha256??null,options));check();
       if(base?.acceptedRevision&&!saved.acceptedRevision)throw Error('Save did not confirm the new file revision. Refresh Files before continuing.');
       if(message.documentSave){bindings.set(documentId,saved);needsCopy=false;changed();}
-      status.textContent=files.temporary ? 'Saved in this tab: '+destination+'. Download a copy from Files before leaving.' : 'Saved to your account: '+destination;
+      status.textContent=files.temporary ? 'Saved in this tab: '+destination : 'Saved to your account: '+destination;
       reply(message.documentSave?'wordcraft:save-result':'wordcraft:saved',{id,...(message.documentSave?{path:destination}:{})});
       done.resolve({status:'saved',...saved,committed:true,documentSave:message.documentSave});
       void settleSave().then(()=>checkpoint()).catch(notify);
@@ -288,7 +313,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           const result=await api().request('engine.execute',{command:'file.open',params:{path:resource.path,data:base64(bytes)}});check();
           if(!Number.isSafeInteger(result.id))throw Error('WordCraft did not identify the opened document.');
           currentDocument=String(result.id);bindings.set(currentDocument,binding);
-          status.textContent=files.temporary ? 'Opened temporary file: '+resource.path+'. Download a copy from Files before leaving this tab.' : 'Opened account file: '+resource.path;
+          status.textContent=files.temporary ? 'Opened temporary file: '+resource.path : 'Opened account file: '+resource.path;
         }else if(imported){
           if(!validName(imported.name)||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX_FILE/3)*4)throw Error('Invalid document import.');
           await api().request('engine.execute',{command:'file.open',params:{path:imported.name,data:imported.data,unsaved:true}});check();
@@ -298,7 +323,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
             const defaults=await readDefaults(files,check);check();
             if(defaults){await api().request('engine.execute',{command:'design.loadDefaults',params:defaults.value});check();}
           }
-          await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(files.temporary ? 'New temporary document. Save to Files in this tab and download a copy before leaving.' : 'New document; not saved to your account.');
+          await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(files.temporary ? 'New temporary document.' : 'New document; not saved to your account.');
         }
       }
       await api().execute('ui.backstage',{value:false});check();await refresh();loaded=true;phase='ready';frame.inert=false;clearTimeout(startup);changed();readyResolve();

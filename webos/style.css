@@ -9,3 +9,31 @@
   padding: 0;
   border-width: 0;
 }
+
+.webos-wordcraft-statusbar[data-details] {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  overflow-y: auto;
+  max-height: 40%;
+}
+.webos-wordcraft-statusbar[data-details] > button {
+  font: inherit;
+  min-height: 32px;
+  padding-inline: 10px;
+}
+.webos-wordcraft-tab-warning,
+.webos-wordcraft-path,
+.webos-wordcraft-statusbar[data-details="true"] > [role="status"] {
+  flex: 1 1 100%;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.webos-wordcraft-path:empty { display: none; }
+.webos-wordcraft-statusbar[data-details="false"] > [role="status"] {
+  max-height: 48px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  text-overflow: clip;
+}
