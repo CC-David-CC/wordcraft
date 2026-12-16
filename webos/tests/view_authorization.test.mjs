@@ -20,7 +20,7 @@ class Element extends EventTarget {
   get lastElementChild() { return this.children.at(-1); }
 }
 
-async function fixture({storage, recover, temporary = false, authorize: policy, dirty = false, write, read, list, hostResult, snapshot, inspectDocument, selection, canvas, profileId = '', allowFailure = false, activateFile, openFile, newDocument, recovery = null, resource = null} = {}) {
+async function fixture({storage, inspectFrame, schedule = setTimeout, applySave = fn => fn(), recover, temporary = false, authorize: policy, dirty = false, write, read, list, hostResult, snapshot, inspectDocument, selection, canvas, profileId = '', allowFailure = false, activateFile, openFile, newDocument, recovery = null, resource = null} = {}) {
   const origin = 'https://example.test', authority = Object.freeze({}), window = new EventTarget();
   const calls = [], writes = [], decisions = [], replies = [], body = new Element();
   let frame, saveId = 0, stateDirty = dirty, pendingSaves = 0, stateRevision = dirty ? 1 : 0;
@@ -35,7 +35,7 @@ async function fixture({storage, recover, temporary = false, authorize: policy, 
     window.dispatchEvent(event);
   };
   const engine = {
-    uiInspect: async () => state(), execute: async () => {},
+    uiInspect: async () => {await inspectFrame?.();return state();}, execute: async () => {},
     async request(method, args) {
       calls.push({method, args});
       if(method==='engine.execute'&&args.command==='document.selection')return selection();
@@ -65,11 +65,11 @@ async function fixture({storage, recover, temporary = false, authorize: policy, 
   const document = Object.assign(new EventTarget(), {body, createElement(tag) {
     const node = new Element();node.tagName=tag;
     if (tag === 'iframe') { frame = node; node.contentWindow = {wordcraft: engine, focus() {},
-      postMessage(data) { replies.push(data);if (['wordcraft:saved','wordcraft:save-result'].includes(data.type)) {stateDirty = stateRevision!==(serialized.get(data.id)??stateRevision);pendingSaves=0;}if(data.type==='wordcraft:save-failed')pendingSaves=0; }}; }
+      postMessage(data) { replies.push(data);if (['wordcraft:saved','wordcraft:save-result'].includes(data.type)) {applySave(()=>{stateDirty = stateRevision!==(serialized.get(data.id)??stateRevision);pendingSaves=0;});}if(data.type==='wordcraft:save-failed')pendingSaves=0; }}; }
     return node;
   }});
   const context = vm.createContext({document, window, location: {href: origin + '/', origin},
-    URL, AbortController, DOMException, setTimeout, clearTimeout, structuredClone, Blob,
+    URL, AbortController, DOMException, setTimeout:schedule, clearTimeout, structuredClone, Blob,
     ArrayBuffer, Uint8Array, TextEncoder, TextDecoder, btoa, queueMicrotask, crypto:webcrypto,
     MutationObserver:class {observe() {} disconnect() {}}});
   const source = await readFile(new URL('../index.mjs', import.meta.url), 'utf8');
@@ -591,5 +591,104 @@ test('opening passes storage identity and requires matching content and pin toge
     const stale=await fixture({resource:{...resource,...changed},storage,allowFailure:true});
     t.after(()=>stale.view.dispose());
     await assert.rejects(stale.view.ready,/changed before opening/);
+  }
+});
+
+test('a snapshot from before native acknowledgement cannot repopulate a clean saved document',async t=>{
+  const ack=Promise.withResolvers(),capture=Promise.withResolvers(),release=Promise.withResolvers(),writes=[];
+  const recovery={async load(){return null;},async write(value){writes.push(value);},async clear(){},close(){}};
+  const f=await fixture({dirty:true,recovery,applySave:fn=>ack.resolve(fn),snapshot:async revision=>{
+    capture.resolve();await release.promise;return {version:1,revision,data:'Café costs A B C D'};
+  }});
+  t.after(()=>f.view.dispose());
+  const path='Documents/Café.docx';
+  const saving=f.view.execute({...f.request,command:'file.saveAs',args:{path}},f.authority);
+  const apply=await ack.promise;
+  const pending=f.view.checkpoint();await capture.promise;apply();
+  const state=await f.view.inspect(),label=f.view.element.children[1].children[0].textContent;
+  release.resolve();await pending;await saving;
+  assert.equal(state.resourceId,path);assert.equal(state.dirty,false);
+  assert.equal(writes.length,0);
+  assert.equal(state.pendingSaves,1);assert.equal(state.recovery,'writing');
+  assert.doesNotMatch(label,/Saved to your account/);
+  assert.equal((await f.view.inspect()).recovery,'ready');
+});
+
+test('Save As waits for durable local removal and retains edits made during cleanup',async t=>{
+  for(const edit of [false,true]){
+    const clearing=Promise.withResolvers(),release=Promise.withResolvers();let draft=null,completed=false;
+    const recovery={async load(){return draft;},async write(value){draft=value;},
+      async clear(){clearing.resolve();await release.promise;draft=null;},close(){}};
+    const f=await fixture({dirty:true,recovery});t.after(()=>f.view.dispose());
+    await f.view.checkpoint();assert(draft);
+    const path='Documents/Café.docx';
+    const saving=f.view.execute({...f.request,command:'file.saveAs',args:{path}},f.authority).then(value=>{completed=true;return value;});
+    await clearing.promise;
+    const state=await f.view.inspect(),early=completed,label=f.view.element.children[1].children[0].textContent;
+    if(edit)await f.view.execute({...f.request,resourceId:path},f.authority);
+    release.resolve();assert.equal((await saving).committed,true);
+    assert.equal(early,false);assert.equal(state.pendingSaves,1);assert.equal(state.recovery,'writing');
+    assert.doesNotMatch(label,/Saved to your account/);
+    const final=await f.view.inspect();
+    assert.equal(final.dirty,edit);assert.equal(final.recovery,edit?'stored':'ready');assert.equal(final.pendingSaves,0);
+    if(edit){assert.equal(draft.path,path);assert.equal(draft.snapshot.revision,'3');}
+    else assert.equal(draft,null);
+    f.view.dispose();
+  }
+});
+
+test('cleanup failure after a committed document never sends a second save result',async t=>{
+  const recovery={async load(){return null;},async write(){},async clear(){throw Error('Storage unavailable');},close(){}};
+  const f=await fixture({dirty:true,recovery});t.after(()=>f.view.dispose());
+  const saved=await f.view.execute({...f.request,command:'file.saveAs',args:{path:'Documents/Café.docx'}},f.authority);
+  assert.equal(saved.committed,true);
+  assert.equal((await f.view.inspect()).recovery,'failed');
+  assert.deepEqual(f.replies.map(reply=>reply.type),['wordcraft:save-result']);
+});
+
+test('a stalled frame or local transaction never replays or strands the committed account save',async t=>{
+  for(const blocked of ['frame','journal']){
+    const blockedAt=Promise.withResolvers(),release=Promise.withResolvers(),timers=[];
+    const schedule=(callback,delay)=>{
+      if(delay===30000){timers.push(callback);return;}
+      return setTimeout(callback,delay);
+    };
+    let draft=null,acknowledge;
+    const recovery={async load(){return draft;},async write(value){draft=value;},async clear(){
+      if(blocked==='journal'){blockedAt.resolve();await release.promise;}
+      draft=null;
+    },close(){}};
+    const f=await fixture({dirty:true,recovery,schedule,
+      applySave:apply=>{if(blocked==='frame')acknowledge=apply;else apply();},
+      inspectFrame:async()=>{if(acknowledge){blockedAt.resolve();await release.promise;}}
+    });t.after(()=>f.view.dispose());
+    await f.view.checkpoint();assert(draft);
+    const path='Documents/Confirmed.docx';
+    const saving=f.view.execute({...f.request,command:'file.saveAs',args:{path}},f.authority);
+    await blockedAt.promise;
+    assert.equal(await f.view.requestClose(),false);
+    await assert.rejects(f.view.lifecycle.commitClose(),/current operation/);
+    await assert.rejects(f.view.execute({...f.request,resourceId:path,command:'file.save',args:{path}},f.authority),/pending document/);
+    assert.equal(f.writes.length,1);assert.equal(f.view.lifecycle.snapshot().pending,true);
+    timers.shift()();
+    const result=await saving;
+    assert.equal(result.committed,true);assert.equal(result.recoveryIncomplete,true);
+    assert.equal(f.writes.length,1);assert(draft);
+    assert.deepEqual(f.replies.map(reply=>reply.type),['wordcraft:save-result']);
+    if(acknowledge){acknowledge();acknowledge=null;release.resolve();}
+    const state=await f.view.inspect();
+    assert.equal(state.recovery,'failed');assert.equal(state.pendingSaves,0);
+    if(blocked==='journal'){
+      const closing=f.view.lifecycle.commitClose();
+      timers.shift()();
+      await assert.rejects(closing,/recovery timed out/);
+    }
+    // A subsequent edit is still recoverable, including one while clear is blocked.
+    await f.view.execute({...f.request,resourceId:path},f.authority);
+    release.resolve();
+    await f.view.checkpoint();
+    assert.equal(draft.path,path);assert.equal(draft.snapshot.revision,'3');
+    assert.equal(f.writes.length,1);
+    f.view.dispose();
   }
 });

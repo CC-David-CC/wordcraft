@@ -81,7 +81,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   const dirty = () => loaded && !!nativeState?.documents.some(document => document.dirty);
   const pending = () => pendingDocuments.size > 0 || !!nativeState?.documents.some(document => document.pendingSaves > 0) || commandPending > 0 || initializing || dialogs.active;
   const bindingSnapshot = () => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, acceptedRevision: binding?.acceptedRevision, loaded});};
-  let lastBinding = '';
+  let lastBinding = '', finishingSave = null;
   function publish(observers,value) {
     for(const listener of [...observers]){
       try{listener(value);}catch(error){console.error('WordCraft observer failed.',error);}
@@ -114,7 +114,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   }
   const target = () => ({instanceId,sessionId,documentId:currentDocument,resourceId:bindings.get(currentDocument)?.path || (currentDocument ? 'draft:'+currentDocument : null)});
   const inspect = () => ({...target(),...bindingSnapshot(),phase,loadError,requestedPath:loaded?null:resource?.path??null,disposed,dirty:dirty(),pendingSaves:pendingDocuments.size,
-    documents:structuredClone(nativeState?.documents ?? []),files:[...bindings].map(([documentId,binding])=>({documentId,...binding})),recovery:recoveryState,needsCopy});
+    documents:structuredClone(nativeState?.documents ?? []),files:[...bindings].map(([documentId,binding])=>({documentId,...binding})),recovery:recoveryState!=='failed' && (checkpointRunning || finishingSave) ? 'writing' : recoveryState,needsCopy});
   function notify(error) {if (!disposed && error.name !== 'AbortError') status.textContent = error.message;}
   function reply(type, fields) {if (!disposed) frame.contentWindow.postMessage({type,...fields},location.origin);}
   function completion(id) {
@@ -122,6 +122,15 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     return completions.get(id);
   }
   function recoveryNotice(state,message) {if (!disposed) {recoveryState=state;recoveryStatus.textContent=message;}}
+  // Background tabs may suspend the native animation frame. A blocked local
+  // store or frame must not strand a completed account save or a close attempt.
+  function waitForRecovery(work) {
+    let timeout;
+    const deadline=new Promise((_,reject)=>{
+      timeout=setTimeout(()=>reject(Error('Local recovery timed out. Keep this window open.')),30000);
+    });
+    return Promise.race([work,deadline]).finally(()=>clearTimeout(timeout));
+  }
   function scheduleCheckpoint() {
     clearTimeout(timer);
     // Continuous typing still produces a checkpoint. A trailing-edge debounce
@@ -138,15 +147,24 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       do {
         checkpointRequested=false;check();await refresh();check();
         if(!dirty()) {
-          if(!pending()){await recovery.clear();written=false;}
+          // The save command itself remains pending until this journal drains.
+          const acknowledged = finishingSave === currentDocument && pendingDocuments.size === 1 &&
+            !nativeState.documents.some(document => document.pendingSaves);
+          if(!pending() || acknowledged){
+            await recovery.clear();written=false;
+            await refresh();if(dirty())checkpointRequested=true;
+          }
         } else {
           const documentId=currentDocument;
           const binding=bindings.get(documentId);
           const snapshot=await api().request('engine.execute',{command:'document.recoverySnapshot',params:{},doc:Number(documentId)});check();
+          // Even an unchanged binding can become clean as the next native
+          // frame applies a save acknowledgement during snapshot transport.
+          await refresh();
           if(currentDocument!==documentId)throw Error('Recovery target changed.');
           // A Save As acknowledgement can arrive while the native response is
           // in flight. Recapture instead of attaching old content to its new base.
-          if(bindings.get(documentId)!==binding){checkpointRequested=true;continue;}
+          if(!dirty()||bindings.get(documentId)!==binding){checkpointRequested=true;continue;}
           recoveryNotice('writing','Updating local recovery…');
           await recovery.write({path:binding?.path??null,revision:binding?.sha256??null,acceptedRevision:binding?.acceptedRevision,snapshot});check();written=true;
         }
@@ -165,10 +183,15 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   }
   async function nativeCommand(command,params={},doc=currentDocument) {
     check();if(paused)throw Error('WordCraft is paused while the desktop ends this session.');
+    if((command==='file.save'||command==='file.saveAs') && pendingDocuments.has(doc))throw Error('Wait for the pending document operation before saving.');
     commandPending++;changed();
     try {
       const result=await api().request('engine.execute',{command,params,...(doc?{doc:Number(doc)}:{})});check();
-      if(result?.pendingSave){const saved=await completion('wordcraft-save-'+result.pendingSave).promise;check();await settleSave();return saved;}
+      if(result?.pendingSave){
+        const saved=await completion('wordcraft-save-'+result.pendingSave).promise;check();
+        if(!recovery || !saved.documentSave)await settleSave();
+        return saved;
+      }
       await refresh();return result;
     } finally {commandPending--;if(!disposed){changed();if(loaded)scheduleCheckpoint();}}
   }
@@ -207,10 +230,37 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       const saved=identity(destination,await files.write(destination,new Blob([message.bytes]),base?.sha256??null,options));check();
       if(base?.acceptedRevision&&!saved.acceptedRevision)throw Error('Save did not confirm the new file revision. Refresh Files before continuing.');
       if(message.documentSave){bindings.set(documentId,saved);needsCopy=false;changed();}
-      status.textContent=files.temporary ? 'Saved in this tab: '+destination : 'Saved to your account: '+destination;
+      const savedLabel=files.temporary ? 'Saved in this tab: '+destination : 'Saved to your account: '+destination;
       reply(message.documentSave?'wordcraft:save-result':'wordcraft:saved',{id,...(message.documentSave?{path:destination}:{})});
-      done.resolve({status:'saved',...saved,committed:true,documentSave:message.documentSave});
-      void settleSave().then(()=>checkpoint()).catch(notify);
+      let recoveryIncomplete=false;
+      if(recovery && message.documentSave){
+        status.textContent='Finishing local recovery…';
+        let active=true;
+        const finish=async()=>{
+          await settleSave();
+          // A pre-ack capture may already have entered its commit callback.
+          if(checkpointRunning)await checkpointRunning.catch(()=>{});
+          check();if(!active)return;
+          finishingSave=documentId;
+          await checkpoint();
+        };
+        try {
+          await waitForRecovery(finish());
+          if(!disposed)status.textContent=savedLabel;
+        } catch(error) {
+          // The account write is committed. Never send a contradictory failure
+          // to the native frame or ask the user to retry the account write.
+          recoveryIncomplete=true;
+          if(!disposed){
+            status.textContent=savedLabel;
+            recoveryNotice('failed','Local recovery could not be confirmed. '+error.message);
+          }
+        } finally {active=false;finishingSave=null;}
+      } else {
+        status.textContent=savedLabel;
+        void settleSave().then(()=>checkpoint()).catch(notify);
+      }
+      done.resolve({status:'saved',...saved,committed:true,documentSave:message.documentSave,...(recoveryIncomplete?{recoveryIncomplete:true}:{})});
     }catch(error){if(!disposed){status.textContent=error.message+(error.outcome==='unknown'?' The server outcome is unknown; check the file before retrying.':'');reply('wordcraft:save-failed',{id,error:status.textContent});}done.reject(error);}
     finally {if(admitted)pendingDocuments.delete(documentId);if(!disposed)changed();}
   }
@@ -218,7 +268,8 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     const binding=bindings.get(currentDocument);
     const destination=asCopy||!binding||needsCopy?await dialogs.path(binding?.path||'Documents/Untitled.docx'):null;check();
     if((asCopy||!binding||needsCopy)&&destination===null)return false;
-    await nativeCommand(destination?'file.saveAs':'file.save',destination?{path:destination}:{path:binding.path});
+    const result=await nativeCommand(destination?'file.saveAs':'file.save',destination?{path:destination}:{path:binding.path});
+    if(recovery && result?.documentSave)return !result.recoveryIncomplete&&!dirty();
     await refresh();await checkpoint().catch(()=>{});return !dirty();
   }
   async function openAccount(path) {
@@ -377,9 +428,11 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     return nativeCommand(command,args);
   }
   async function requestClose() {
-    check();closeIntent=null;if(!loaded)return !pending();await refresh();
+    check();closeIntent=null;if(!loaded)return !pending();
+    if(pendingDocuments.size){status.textContent='Wait for the current operation before closing.';return false;}
+    await refresh();
     if(pending()){status.textContent='Wait for the current operation before closing.';return false;}
-    if(!dirty())return true;await checkpoint().catch(()=>{});await refresh();
+    if(!dirty())return true;await waitForRecovery(checkpoint().catch(()=>{}));await refresh();
     const before=nativeFingerprint,choice=await dialogs.close();check();await refresh();
     if(choice==='discard'){if(nativeFingerprint!==before){status.textContent='Document changed during confirmation. Review the newer edits.';return false;}closeIntent=nativeFingerprint;return true;}
     if(choice==='save'){try{return await saveDocument();}catch(error){notify(error);}}
@@ -401,14 +454,14 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     },
     async commitClose(){
       if(disposed)return true;if(pending())throw Error('Wait for the current operation before closing.');
-      clearTimeout(timer);await checkpointTail.catch(()=>{});
+      clearTimeout(timer);await waitForRecovery(checkpointTail.catch(()=>{}));
       let ownPause;
       try {
         // Ordinary window close must freeze the real engine too. Session end
         // already holds this lease before authentication is invalidated.
         if(loaded&&!paused)ownPause=await lifecycle.quiesce();
         if(loaded&&dirty()&&closeIntent!==nativeFingerprint)throw Error('WordCraft changed after close confirmation.');
-        if(loaded)await recovery?.clear();recovery?.close();return true;
+        if(loaded&&recovery)await waitForRecovery(recovery.clear());recovery?.close();return true;
       }catch(error){ownPause?.release();throw error;}
     }
   });
