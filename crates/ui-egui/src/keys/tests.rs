@@ -1760,3 +1760,62 @@ fn browser_batch_release_never_replays_after_focus_document_or_selection_change(
         assert_eq!(body(h.state()), original);
     }
 }
+
+#[test]
+fn browser_batch_touch_projection_preserves_one_press_and_contact() {
+    use egui::{Event, PointerButton, TouchDeviceId, TouchId, TouchPhase};
+    let at = egui::pos2(117., 343.);
+    let other = egui::pos2(230., 390.);
+    let press = |pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+    let up = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE };
+    let finger = |pos, phase| Event::Touch { device_id: TouchDeviceId(0), id: TouchId(1), phase, pos, force: Some(0.5) };
+    let mut input = BrowserInput::default();
+    let h = alt_frame_app();
+    let mut forward = |mut batch: Vec<Event>| {
+        input.prepare(h.state(), &h.ctx, &mut batch);
+        batch
+    };
+    // pointerdown runs the web app synchronously. The next batch contains a projected
+    // primary followed by its touch, and pointerup. Only the extra primary is removed.
+    assert_eq!(forward(vec![press(at)]), [press(at)]);
+    let start = finger(at, TouchPhase::Start);
+    let motion = Event::PointerMoved(other);
+    assert_eq!(forward(vec![press(at), start.clone(), motion.clone(), up.clone()]), [start.clone(), motion, up.clone()]);
+    let mut end = vec![up.clone(), Event::PointerGone, finger(other, TouchPhase::End)];
+    end.extend(typing("Café costs"));
+    assert_eq!(forward(end.clone()), end);
+    // Touch-only browsers, real mouse sequences, separate contacts, focus loss and
+    // cancellation keep the next genuine press even when the new position is identical.
+    for events in [
+        vec![press(at), start.clone()],
+        vec![press(at), press(at)],
+        vec![press(other), finger(other, TouchPhase::Start)],
+        vec![press(other), finger(at, TouchPhase::Start)],
+        vec![Event::WindowFocused(false), press(at), start.clone()],
+        vec![finger(at, TouchPhase::Cancel), press(at), start.clone()],
+        vec![up, press(at), start],
+    ] {
+        assert_eq!(forward(events.clone()), events);
+    }
+}
+
+#[test]
+fn browser_batch_touch_and_pointer_release_before_typing() {
+    use egui::{Event, PointerButton, TouchDeviceId, TouchId, TouchPhase};
+    let mut h = alt_frame_app();
+    let mut input = BrowserInput::default();
+    let up = page_press(&mut h, &mut input, false);
+    let Event::PointerButton { pos, .. } = up else { unreachable!() };
+    let projected = Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+    let finger = |phase| Event::Touch { device_id: TouchDeviceId(0), id: TouchId(1), phase, pos, force: Some(0.5) };
+    browser_frame(&mut h, &mut input, vec![projected, finger(TouchPhase::Start), up.clone()]);
+    let mut end = vec![up, Event::PointerGone, finger(TouchPhase::End)];
+    end.extend(typing("Café costs"));
+    browser_frame(&mut h, &mut input, end);
+    browser_frame(&mut h, &mut input, typing(" A B"));
+    browser_frame(&mut h, &mut input, typing(" C D"));
+    for _ in 0..4 {
+        browser_frame(&mut h, &mut input, Vec::new());
+    }
+    assert_eq!(body(h.state()), "Café costs A B C D");
+}

@@ -24,23 +24,42 @@ pub use shortcuts::{combo, key_name};
 pub struct BrowserInput {
     pending: std::collections::VecDeque<egui::Event>,
     target: Option<(u64, u64)>,
-    primary_held: bool,
+    primary_origin: Option<egui::Pos2>,
     released_selection: Option<(u64, wordcraft_engine::Selection)>,
 }
 
 impl BrowserInput {
-    /// Run immediately after before_input, so the previous pass's commands have taken effect.
-    pub fn prepare(&mut self, app: &WordApp, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
-        // The framework can deliver a tap's release a pass later than raw input. Remember
-        // the physical button here so typing in that interval isn't treated as a held drag.
-        let mut held = self.primary_held;
-        for event in events.iter() {
+    /// eframe forwards pointerdown immediately, then projects the same contact as a
+    /// primary press immediately before Touch::Start. A second press can leave the
+    /// canvas claiming Space after the tap. Keep the contact itself, movement, and up.
+    fn track_pointer(&mut self, events: &mut Vec<egui::Event>) {
+        use egui::{Event, PointerButton, TouchPhase};
+
+        let mut index = 0;
+        while let Some(event) = events.get(index) {
             match event {
-                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => self.primary_held = *pressed,
-                egui::Event::WindowFocused(false) => self.primary_held = false,
+                Event::PointerButton { button: PointerButton::Primary, pressed: true, pos, .. } => {
+                    if self.primary_origin == Some(*pos)
+                        && matches!(events.get(index + 1), Some(Event::Touch { phase: TouchPhase::Start, pos: finger, .. }) if finger == pos)
+                    {
+                        events.remove(index);
+                        continue;
+                    }
+                    self.primary_origin = Some(*pos);
+                }
+                Event::PointerButton { button: PointerButton::Primary, pressed: false, .. }
+                | Event::Touch { phase: TouchPhase::Cancel, .. }
+                | Event::WindowFocused(false) => self.primary_origin = None,
                 _ => {}
             }
+            index += 1;
         }
+    }
+
+    /// Run immediately after before_input, so the previous pass's commands have taken effect.
+    pub fn prepare(&mut self, app: &WordApp, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
+        let mut held = self.primary_origin.is_some();
+        self.track_pointer(events);
         let dragging = app.canvas.text_dragging();
         if !dragging
             && self.pending.is_empty()
