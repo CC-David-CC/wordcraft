@@ -163,7 +163,15 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &name);
                     }
-                    Ok(Box::new(WebShell { app, sender, messages, document_paste_target, pending_clipboard, pending_pictures: None }))
+                    Ok(Box::new(WebShell {
+                        app,
+                        input: Default::default(),
+                        sender,
+                        messages,
+                        document_paste_target,
+                        pending_clipboard,
+                        pending_pictures: None,
+                    }))
                 }),
             )
             .await;
@@ -208,6 +216,7 @@ fn copy_out(ctx: &egui::Context, flavors: &[Flavor]) -> Result<usize, ClipboardE
 /// and feed them through the intake.
 struct WebShell {
     app: WordApp,
+    input: wordcraft_ui_egui::keys::BrowserInput,
     sender: IntakeSender,
     messages: Rc<RefCell<Vec<String>>>,
     document_paste_target: Rc<Cell<bool>>,
@@ -306,6 +315,7 @@ impl eframe::App for WebShell {
             });
         }
         embed::before_input(ctx, |out| self.app.frame_input(out));
+        self.input.prepare(&self.app, ctx, &mut raw.events);
     }
 
     /// Draws the app.

@@ -1562,3 +1562,107 @@ fn ctrl_space_clears_formatting_on_windows() {
     crate::test_harness::frames(&mut h, 2);
     assert!(!is_bold(&mut h), "bold cleared after Ctrl+Space");
 }
+
+/// Browser raw_input_hook and one pass of its editor, with the keyboard batch supplied by the test.
+fn browser_frame(h: &mut H, input: &mut BrowserInput, mut events: Vec<egui::Event>) {
+    let ctx = h.ctx.clone();
+    craft::ui::shell::embed::before_input(&ctx, |out| h.state_mut().frame_input(out));
+    input.prepare(h.state(), &ctx, &mut events);
+    h.input_mut().events.extend(events);
+    h.step();
+}
+
+/// Reproduce one slow browser paint, followed by empty frames to drain the command board.
+fn browser_batch(h: &mut H, mut events: Vec<egui::Event>) {
+    let mut input = BrowserInput::default();
+    for _ in 0..5 {
+        browser_frame(h, &mut input, std::mem::take(&mut events));
+    }
+}
+
+fn shortcut(key: Key) -> [egui::Event; 4] {
+    [
+        egui::Event::ModifiersChanged(mod_held()),
+        key_event(key, true, mod_held()),
+        key_event(key, false, mod_held()),
+        egui::Event::ModifiersChanged(Modifiers::NONE),
+    ]
+}
+
+#[test]
+fn browser_batch_preserves_both_edges_of_bold() {
+    let mut h = alt_frame_app();
+    let mut events = vec![egui::Event::Text("plain ".into())];
+    events.extend(shortcut(Key::B));
+    events.push(egui::Event::Text("Crew handover".into()));
+    events.extend(shortcut(Key::B));
+    events.push(key_event(Key::Enter, true, Modifiers::NONE));
+    events.push(key_event(Key::Enter, false, Modifiers::NONE));
+    events.push(egui::Event::Text("Meet at Dock 3 by 9 am.".into()));
+    browser_batch(&mut h, events);
+    assert_eq!(body(h.state()), "plain Crew handover\nMeet at Dock 3 by 9 am.");
+    let doc = &h.state().session.doc;
+    let heading = doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap();
+    for offset in 0..heading.text.len() {
+        assert_eq!(heading.props_of_char(offset).bold == Some(true), offset >= "plain ".len(), "heading at {offset}");
+    }
+    let second = doc.para_at(&wordcraft_doc::Pos::body(1, 0)).unwrap();
+    assert!(second.run_ranges().all(|(_, props)| props.bold != Some(true)), "the entire body is plain");
+}
+
+#[test]
+fn browser_batch_preserves_space_after_document_end() {
+    for text_first in [false, true] {
+        let mut h = alt_frame_app();
+        run(&mut h, "text.insert", json!({"text":"Meet at Dock 3 by 9 am."}));
+        caret(&mut h, 0);
+        let mut events = shortcut(Key::End).to_vec();
+        // eframe emits Text before the press for canvas keydown, after it for the focused text agent.
+        let mut space = [key_event(Key::Space, true, Modifiers::NONE), egui::Event::Text(" ".into())];
+        if text_first {
+            space.reverse();
+        }
+        events.extend(space);
+        events.push(key_event(Key::Space, false, Modifiers::NONE));
+        events.push(egui::Event::Text("Bring the schedule.".into()));
+        browser_batch(&mut h, events);
+        assert_eq!(body(h.state()), "Meet at Dock 3 by 9 am. Bring the schedule.", "text_first={text_first}");
+    }
+}
+
+#[test]
+fn browser_batch_undo_precedes_new_typing() {
+    let mut h = alt_frame_app();
+    run(&mut h, "text.insert", json!({"text":"first"}));
+    let mut events = shortcut(Key::Z).to_vec();
+    events.push(egui::Event::Text("replacement".into()));
+    browser_batch(&mut h, events);
+    assert_eq!(body(h.state()), "replacement");
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(body(h.state()), "");
+    run(&mut h, "edit.redo", json!({}));
+    assert_eq!(body(h.state()), "replacement");
+}
+
+#[test]
+fn browser_batch_older_typing_precedes_new_arrivals() {
+    let mut h = alt_frame_app();
+    let mut input = BrowserInput::default();
+    let mut first = shortcut(Key::B).to_vec();
+    first.push(egui::Event::Text("Crew".into()));
+    browser_frame(&mut h, &mut input, first);
+    let mut next = vec![egui::Event::Text(" handover".into())];
+    next.extend(shortcut(Key::B));
+    next.push(key_event(Key::Enter, true, Modifiers::NONE));
+    next.push(key_event(Key::Enter, false, Modifiers::NONE));
+    next.push(egui::Event::Text("Me".into()));
+    browser_frame(&mut h, &mut input, next);
+    browser_frame(&mut h, &mut input, vec![egui::Event::Text("et at Dock 3".into())]);
+    browser_frame(&mut h, &mut input, vec![]);
+    assert_eq!(body(h.state()), "Crew handover\nMeet at Dock 3");
+    let doc = &h.state().session.doc;
+    let heading = doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap();
+    assert!(heading.run_ranges().all(|(_, props)| props.bold == Some(true)));
+    let body = doc.para_at(&wordcraft_doc::Pos::body(1, 0)).unwrap();
+    assert!(body.run_ranges().all(|(_, props)| props.bold != Some(true)));
+}

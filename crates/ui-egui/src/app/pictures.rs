@@ -70,7 +70,6 @@ impl WordApp {
     }
 
     /// Whether a browser clipboard event should be given to the document instead of a native field.
-    #[cfg(target_arch = "wasm32")]
     pub fn document_is_paste_target(&self, ctx: &egui::Context) -> bool {
         !self.keytips_active && !self.session.view.read_mode && paste_target(self.canvas.focused(ctx), self.ui.backstage, self.modal_open())
     }
