@@ -46,7 +46,7 @@ async function fixture({storage, registerChatEditor, inspectFrame, schedule = se
       }
       if(method==='engine.execute'&&args.command==='document.selection')return selection();
       if(method==='document.inspect'&&inspectDocument)return inspectDocument(args);
-      if(method==='engine.execute'&&args.command==='text.insert'){stateDirty=true;stateRevision++;}
+      if(method==='engine.execute'&&['text.insert','edit.pasteText'].includes(args.command)){stateDirty=true;stateRevision++;}
       if(method==='engine.execute'&&args.command==='document.recoverySnapshot')return snapshot?snapshot(String(stateRevision)):{version:1,revision:String(stateRevision),data:'opaque native model '+stateRevision};
       if(method==='engine.execute'&&args.command==='file.open')return {id:1};
       if(method==='engine.execute'&&args.command==='document.restoreSnapshot'){stateDirty=true;return {id:1,saved:false};}
@@ -98,6 +98,7 @@ async function fixture({storage, registerChatEditor, inspectFrame, schedule = se
   }
   if(allowFailure)await view.ready.catch(()=>{});else await view.ready; const startupCalls=structuredClone(calls);calls.length = 0; decisions.length = 0;
   return {view, authority, calls, startupCalls, decisions, writes, replies, body, emit,
+    nativeEdit(dirty){stateRevision++;stateDirty=dirty;emit({type:'wordcraft:document-state',...state().hostDocumentState});},
     request: {instanceId: 'view-1', sessionId: 'session-1', documentId: '1', resourceId: resource?.path||'draft:1', command: 'text.insert', args: {text: 'authorized text'}}};
 }
 
@@ -652,6 +653,7 @@ test('Save As waits for durable local removal and retains edits made during clea
     assert.doesNotMatch(label,/Saved to your account/);
     const final=await f.view.inspect();
     assert.equal(final.dirty,edit);assert.equal(final.recovery,edit?'stored':'ready');assert.equal(final.pendingSaves,0);
+    assert.equal(f.view.element.children[1].children[0].textContent,edit?'Unsaved changes: '+path:'Saved to your account: '+path);
     if(edit){assert.equal(draft.path,path);assert.equal(draft.snapshot.revision,'3');}
     else assert.equal(draft,null);
     f.view.dispose();
@@ -766,4 +768,62 @@ test('a private chat capture expires for user gestures, composition and reloaded
   await assert.rejects(editor.execute(...command,current.stamp,app.authority,()=>{}));
   assert.equal(app.decisions.length,0);
   assert.equal(app.writes.length,0);
+});
+
+test('a chat edit after saving a blank document replaces the saved notice until saved again',async t=>{
+  let editor;
+  const recovery={async load(){return null;},async write(){},async clear(){},close(){}};
+  const f=await fixture({recovery,registerChatEditor:e=>{editor=e;},selection:()=>{
+    const pos={story:'body',path:[0],off:0};return {anchor:pos,focus:pos,text:''};
+  }});
+  t.after(()=>f.view.dispose());
+  const path='ticket1.docx', [status,draft]=f.view.element.children[1].children;
+  await f.view.execute({...f.request,command:'file.saveAs',args:{path}},f.authority);
+  assert.equal(status.textContent,'Saved to your account: '+path);
+  const {stamp}=await editor.capture();
+  await editor.execute('insert-text',{mode:'at-cursor',text:'Plan'},stamp,f.authority,()=>{});
+  await f.view.checkpoint();
+  assert.match(draft.textContent,/Not saved to your account/);
+  assert.equal(status.textContent,'Unsaved changes: '+path);
+  assert.equal(f.writes.length,1);
+  await f.view.execute({...f.request,resourceId:path,command:'file.save',args:{path}},f.authority);
+  assert.equal(status.textContent,'Saved to your account: '+path);
+  assert.doesNotMatch(draft.textContent,/Not saved/);
+  assert.equal(f.writes.length,2);
+});
+
+test('human edits, undo and redo track native cleanliness for opened account and tab files',async t=>{
+  const path='Documents/Human.docx';
+  for(const temporary of [false,true]){
+    const f=await fixture({temporary,resource:{path,sha256:'b'.repeat(64)}});
+    t.after(()=>f.view.dispose());
+    const status=f.view.element.children[1].children[0];
+    const opened=(temporary?'Opened temporary file: ':'Opened account file: ')+path;
+    assert.equal(status.textContent,opened);
+    for(const dirty of [true,false,true]){
+      f.nativeEdit(dirty);
+      assert.equal(status.textContent,dirty?'Unsaved changes: '+path:opened);
+    }
+    assert.equal(f.writes.length,0);
+  }
+});
+
+test('a dirty state update does not replace a pending save or its failure',async t=>{
+  const path='Human.docx',writing=Promise.withResolvers(),release=Promise.withResolvers();
+  const f=await fixture({resource:{path,sha256:'b'.repeat(64)},write:async()=>{
+    writing.resolve();await release.promise;throw Error('Save conflict. Use Save As.');
+  }});
+  t.after(()=>f.view.dispose());
+  const status=f.view.element.children[1].children[0];
+  f.nativeEdit(true);
+  const save=f.view.execute({...f.request,command:'file.save',args:{path}},f.authority);
+  await writing.promise;
+  f.nativeEdit(true);
+  assert.equal(status.textContent,'Saving to your account…');
+  release.resolve();
+  await assert.rejects(save,/Save conflict/);
+  for(const dirty of [false,true]){
+    f.nativeEdit(dirty);
+    assert.equal(status.textContent,'Save conflict. Use Save As.');
+  }
 });

@@ -37,7 +37,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     // it would otherwise be absent, for example after an unsuccessful Save As.
     guestPath.hidden = statusBar.dataset.details !== 'true' || !path ||
       message === 'Opened temporary file: '+path || message === 'Saved in this tab: '+path ||
-      message.startsWith('Could not open '+path+': ');
+      message === 'Unsaved changes: '+path || message.startsWith('Could not open '+path+': ');
   }
   if (files.temporary) {
     const details = document.createElement('button'), warning = document.createElement('div');
@@ -101,12 +101,25 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     }
     publish(listeners);
   }
+  // Follow the native save point through edits and history, but never replace
+  // a newer operation, error or recovery warning on a document-state update.
+  let fileNotice;
+  function showFileNotice(binding, clean) {
+    if (bindings.get(currentDocument) !== binding) return;
+    fileNotice = {binding, clean, shown: status.textContent};
+    refreshFileNotice();
+  }
+  function refreshFileNotice() {
+    if (!fileNotice || fileNotice.binding !== bindings.get(currentDocument) || fileNotice.shown !== status.textContent) return;
+    const label = activeState()?.dirty ? 'Unsaved changes: '+fileNotice.binding.path : fileNotice.clean;
+    if (label !== fileNotice.shown) status.textContent = fileNotice.shown = label;
+  }
   function applyState(value) {
     if (!value || !decimal(value.active) || !Array.isArray(value.documents) || value.documents.length > 64 || !value.documents.some(d => d.id === value.active) ||
       value.documents.some(d => !decimal(d.id) || !decimal(d.revision) || typeof d.dirty !== 'boolean' || !Number.isSafeInteger(d.pendingSaves) || d.pendingSaves < 0)) throw Error('Invalid native WordCraft document state.');
     const next = {active:value.active,documents:value.documents.map(d=>({id:d.id,revision:d.revision,dirty:d.dirty,pendingSaves:d.pendingSaves}))};
     const fingerprint = JSON.stringify(next); currentDocument = next.active; nativeState = next;
-    if (fingerprint !== nativeFingerprint) {nativeFingerprint = fingerprint; changed(); if (loaded && !paused) scheduleCheckpoint();}
+    if (fingerprint !== nativeFingerprint) {nativeFingerprint = fingerprint; refreshFileNotice(); changed(); if (loaded && !paused) scheduleCheckpoint();}
   }
   async function refresh() {
     const value = await api().uiInspect(); check();
@@ -254,18 +267,19 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         };
         try {
           await waitForRecovery(finish());
-          if(!disposed)status.textContent=savedLabel;
+          if(!disposed)showFileNotice(saved,savedLabel);
         } catch(error) {
           // The account write is committed. Never send a contradictory failure
           // to the native frame or ask the user to retry the account write.
           recoveryIncomplete=true;
           if(!disposed){
-            status.textContent=savedLabel;
+            showFileNotice(saved,savedLabel);
             recoveryNotice('failed','Local recovery could not be confirmed. '+error.message);
           }
         } finally {active=false;finishingSave=null;}
       } else {
-        status.textContent=savedLabel;
+        if(message.documentSave)showFileNotice(saved,savedLabel);
+        else status.textContent=savedLabel;
         void settleSave().then(()=>checkpoint()).catch(notify);
       }
       done.resolve({status:'saved',...saved,committed:true,documentSave:message.documentSave,...(recoveryIncomplete?{recoveryIncomplete:true}:{})});
@@ -389,7 +403,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           const result=await api().request('engine.execute',{command:'file.open',params:{path:resource.path,data:base64(bytes)}});check();
           if(!Number.isSafeInteger(result.id))throw Error('WordCraft did not identify the opened document.');
           currentDocument=String(result.id);bindings.set(currentDocument,binding);
-          status.textContent=files.temporary ? 'Opened temporary file: '+resource.path : 'Opened account file: '+resource.path;
+          showFileNotice(binding,files.temporary ? 'Opened temporary file: '+resource.path : 'Opened account file: '+resource.path);
         }else if(imported){
           if(!validName(imported.name)||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX_FILE/3)*4)throw Error('Invalid document import.');
           await api().request('engine.execute',{command:'file.open',params:{path:imported.name,data:imported.data,unsaved:true}});check();
