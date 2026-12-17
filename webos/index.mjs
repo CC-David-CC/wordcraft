@@ -563,8 +563,9 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     check();if(!loaded||dialogs.active||paused)return false;
     frame.contentWindow.focus();frame.contentDocument?.querySelector('canvas')?.focus();
     // DOM focus alone does not restore egui's canvas focus after a host dialog.
-    // This affects caret focus only; it never closes File or claims a save.
-    void api().request('ui.focus',{doc:Number(currentDocument)}).catch(notify);
+    // ui.focus targets a control in this frame, not a document id. A native
+    // dialog can hide the canvas. Leave it open and preserve file status.
+    void api().request('ui.focus',{label:'Document'}).catch(()=>{});
     return true;
   }
   function dispose(){

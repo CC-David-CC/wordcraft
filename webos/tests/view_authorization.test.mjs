@@ -38,6 +38,12 @@ async function fixture({storage, registerChatEditor, inspectFrame, schedule = se
     uiInspect: async () => {await inspectFrame?.();return state();}, execute: async () => {},
     async request(method, args) {
       calls.push({method, args});
+      if(method==='ui.focus') {
+        if(Object.keys(args).length!==1 || args.label!=='Document') throw Error('Expected the document canvas label.');
+        if(canvas?.dialog) throw Error('No canvas while the dialog is open.');
+        if(canvas) canvas.focused=true;
+        return null;
+      }
       if(method==='engine.execute'&&args.command==='document.selection')return selection();
       if(method==='document.inspect'&&inspectDocument)return inspectDocument(args);
       if(method==='engine.execute'&&args.command==='text.insert'){stateDirty=true;stateRevision++;}
@@ -391,15 +397,30 @@ test('selected-page PDF uses authorized host storage and never rebinds the docum
 });
 
 test('public editor focus restores native caret focus without a save or resource change', async t => {
-  const f=await fixture();t.after(()=>f.view.dispose());
+  const resource={path:'Docs/A.docx',sha256:'b'.repeat(64)};
+  const canvas={focused:false};
+  const f=await fixture({resource,canvas});t.after(()=>f.view.dispose());
   const before=f.view.fileBinding.snapshot();
+  const status=f.view.element.children[1].children[0];
   assert.equal(f.view.focus(),true);
   await new Promise(resolve=>setImmediate(resolve));
-  assert(f.calls.some(c=>c.method==='ui.focus'&&c.args.doc===1));
+  assert.equal(status.textContent,'Opened account file: '+resource.path);
+  assert.equal(canvas.focused,true);
   assert.equal(f.writes.length,0);
   assert.deepEqual(f.view.fileBinding.snapshot(),before);
 });
 
+test('an unavailable document canvas keeps the existing save status and leaves the dialog alone', async t => {
+  const canvas={focused:false,dialog:'options'};
+  const f=await fixture({canvas});t.after(()=>f.view.dispose());
+  const status=f.view.element.children[1].children[0];
+  const message=status.textContent;
+  f.view.focus();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(status.textContent,message);
+  assert.deepEqual(canvas,{focused:false,dialog:'options'});
+  assert.equal(f.writes.length,0);
+});
 
 test('dictation replaces only the captured document selection', async t => {
   let anchor = 1;
