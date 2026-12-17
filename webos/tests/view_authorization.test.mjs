@@ -20,7 +20,7 @@ class Element extends EventTarget {
   get lastElementChild() { return this.children.at(-1); }
 }
 
-async function fixture({storage, inspectFrame, schedule = setTimeout, applySave = fn => fn(), recover, temporary = false, authorize: policy, dirty = false, write, read, list, hostResult, snapshot, inspectDocument, selection, canvas, profileId = '', allowFailure = false, activateFile, openFile, newDocument, recovery = null, resource = null} = {}) {
+async function fixture({storage, registerChatEditor, inspectFrame, schedule = setTimeout, applySave = fn => fn(), recover, temporary = false, authorize: policy, dirty = false, write, read, list, hostResult, snapshot, inspectDocument, selection, canvas, profileId = '', allowFailure = false, activateFile, openFile, newDocument, recovery = null, resource = null} = {}) {
   const origin = 'https://example.test', authority = Object.freeze({}), window = new EventTarget();
   const calls = [], writes = [], decisions = [], replies = [], body = new Element();
   let frame, saveId = 0, stateDirty = dirty, pendingSaves = 0, stateRevision = dirty ? 1 : 0;
@@ -64,7 +64,7 @@ async function fixture({storage, inspectFrame, schedule = setTimeout, applySave 
   };
   const document = Object.assign(new EventTarget(), {body, createElement(tag) {
     const node = new Element();node.tagName=tag;
-    if (tag === 'iframe') { frame = node; node.contentWindow = {wordcraft: engine, focus() {},
+    if (tag === 'iframe') { frame = node; if(registerChatEditor) node.contentDocument = new Element(); node.contentWindow = {wordcraft: engine, focus() {},
       postMessage(data) { replies.push(data);if (['wordcraft:saved','wordcraft:save-result'].includes(data.type)) {applySave(()=>{stateDirty = stateRevision!==(serialized.get(data.id)??stateRevision);pendingSaves=0;});}if(data.type==='wordcraft:save-failed')pendingSaves=0; }}; }
     return node;
   }});
@@ -76,12 +76,12 @@ async function fixture({storage, inspectFrame, schedule = setTimeout, applySave 
   const module = new vm.SourceTextModule(source, {context});
   await module.link(async specifier => {
     if(specifier==='./style.css')return new vm.SyntheticModule([], () => {}, {context});
-    assert(['./dialogs.mjs','./defaults.mjs'].includes(specifier));
+    assert(['./dialogs.mjs','./defaults.mjs','./chat-editor.mjs'].includes(specifier));
     return new vm.SourceTextModule(await readFile(new URL('../'+specifier.slice(2),import.meta.url),'utf8'),{context});
   });
   await module.evaluate();
   const view = module.namespace.mount({instanceId: 'view-1', sessionId: 'session-1', url: '/editor', authority,
-    resource,recovery,activateFile,openFile,newDocument,profileId,
+    resource,recovery,activateFile,openFile,newDocument,profileId,registerChatEditor,
     files: storage ?? {temporary, check() {},async list(path){return list?list(path):{entries:[]};},async mkdir(){},async read(path){return read?read(path):{sha256:resource?.sha256||'b'.repeat(64),data:new Uint8Array([1])};},async version(){return {sha256:'b'.repeat(64)};},async write(path, bytes, previous) { writes.push({path, bytes, previous}); return write ? write(path,bytes,previous) : {sha256: 'a'.repeat(64)}; }},
     authorize: async (candidate, request) => { decisions.push({candidate, request: structuredClone(request)}); return policy ? policy(candidate, request, authority) : candidate === authority; }});
   emit({type: 'wordcraft:ready'});
@@ -691,4 +691,58 @@ test('a stalled frame or local transaction never replays or strands the committe
     assert.equal(f.writes.length,1);
     f.view.dispose();
   }
+});
+
+test('private chat registration is limited to signed-in editors and does not alter delegated execution',async t=>{
+  const registrations=[];
+  const options={registerChatEditor:editor=>registrations.push(editor),selection:()=>{
+    const pos={story:'body',path:[0],off:0};
+    return {anchor:pos,focus:pos,text:''};
+  }};
+  const guest=await fixture({...options,temporary:true});
+  t.after(()=>guest.view.dispose());
+  assert.equal(registrations.length,0);
+  const app=await fixture(options);
+  t.after(()=>app.view.dispose());
+  assert.equal(registrations.length,1);
+  const [editor]=registrations;
+  assert.ok(!Object.values(app.view).includes(editor));
+  assert.equal((await editor.capture()).resourceId,'draft:1');
+  assert.equal(app.decisions.length,0);
+  await app.view.execute(app.request,app.authority);
+  assert.equal(app.decisions.length,1);
+  assert.equal(app.decisions[0].request.operation,'text.insert');
+  assert.equal(app.writes.length,0);
+});
+
+test('a private chat capture expires for user gestures, composition and reloaded editor frames',async t=>{
+  let editor;
+  const app=await fixture({registerChatEditor:value=>{editor=value;},selection:()=>{
+    const pos={story:'body',path:[0],off:1};
+    return {anchor:pos,focus:pos,text:''};
+  }});
+  t.after(()=>app.view.dispose());
+  const frame=app.view.element.querySelector('iframe');
+  frame.dispatchEvent(new Event('load'));
+  const command=['insert-text',{mode:'at-cursor',text:'Draft text'}];
+  const doc=frame.contentDocument;
+  for(const event of ['pointerdown','keydown','beforeinput','input','paste','cut','drop']) {
+    const {stamp}=await editor.capture();
+    const before=editor.generation();
+    doc.dispatchEvent(new Event(event));
+    assert.ok(editor.generation()>before);
+    await assert.rejects(editor.review(...command,stamp));
+  }
+  const pin=await editor.capture();
+  doc.dispatchEvent(new Event('compositionstart'));
+  assert.equal(await editor.capture(),null);
+  doc.dispatchEvent(new Event('compositionend'));
+  await assert.rejects(editor.review(...command,pin.stamp));
+  const current=await editor.capture();
+  frame.contentDocument=new EventTarget();
+  frame.dispatchEvent(new Event('load'));
+  assert.equal(await editor.capture(),null);
+  await assert.rejects(editor.execute(...command,current.stamp,app.authority,()=>{}));
+  assert.equal(app.decisions.length,0);
+  assert.equal(app.writes.length,0);
 });

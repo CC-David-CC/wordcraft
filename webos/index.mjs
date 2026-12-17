@@ -1,5 +1,6 @@
 /** Same-origin view of the real WordCraft engine and shared account storage. */
 import './style.css';
+import {createChatEditor} from './chat-editor.mjs';
 import {canonicalPath, createDialogs} from './dialogs.mjs';
 const MAX_FILE = 128 * 1024 * 1024;
 const decimal = value => typeof value === 'string' && /^[0-9]+$/.test(value);
@@ -16,7 +17,7 @@ const base64 = bytes => { const parts = []; for (let i = 0; i < bytes.length; i 
 
 import {DEFAULTS_PATH, encodeDefaults, readDefaults, writeDefaults} from './defaults.mjs';
 
-export function mount({instanceId, sessionId, resource = null, imported = null, template = 'blank', recoveryAsCopy = false, profileId = '', files, authority, authorize, recovery = null,
+export function mount({instanceId, sessionId, resource = null, imported = null, template = 'blank', recoveryAsCopy = false, profileId = '', files, authority, authorize, registerChatEditor, manualInput, recovery = null,
   openFile, activateFile, newDocument, importDocument, closeView, displayName = '', url, signal: parentSignal}) {
   if (!instanceId || !sessionId || !files || typeof authorize !== 'function') throw TypeError('WordCraft requires explicit instance/session identity, Storage and authorization.');
   if(resource)resource={...resource};
@@ -181,12 +182,19 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     void work.finally(()=>{if(checkpointRunning===work)checkpointRunning=null;}).catch(()=>{});
     return work;
   }
-  async function nativeCommand(command,params={},doc=currentDocument) {
+  async function nativeCommand(command,params={},doc=currentDocument,dispatchCheck) {
     check();if(paused)throw Error('WordCraft is paused while the desktop ends this session.');
     if((command==='file.save'||command==='file.saveAs') && pendingDocuments.has(doc))throw Error('Wait for the pending document operation before saving.');
-    commandPending++;changed();
+    const engine = dispatchCheck ? api() : null;
+    dispatchCheck?.();
+    commandPending++;
+    if (!dispatchCheck) changed();
     try {
-      const result=await api().request('engine.execute',{command,params,...(doc?{doc:Number(doc)}:{})});check();
+      // Reviewed commands start before publishing lifecycle notifications.
+      // No observer may change the target between the grant check and dispatch.
+      const response=(engine ?? api()).request('engine.execute',{command,params,...(doc?{doc:Number(doc)}:{})});
+      if (dispatchCheck) changed();
+      const result=await response;check();
       if(result?.pendingSave){
         const saved=await completion('wordcraft-save-'+result.pendingSave).promise;check();
         if(!recovery || !saved.documentSave)await settleSave();
@@ -468,7 +476,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   function message(event){
     if(disposed||event.origin!==location.origin||event.source!==frame.contentWindow||!event.data||typeof event.data!=='object')return;
     const value=event.data;
-    if(value.type==='wordcraft:ready'&&!nativeReady){nativeReady=true;clearTimeout(startup);void initialize().catch(notify);}
+    if(value.type==='wordcraft:ready'&&!nativeReady){editorDocument=frame.contentDocument;nativeReady=true;clearTimeout(startup);void initialize().catch(notify);}
     if(value.type==='wordcraft:save')void save(value);
     if(value.type==='wordcraft:document-state'){try{applyState(value);}catch(error){notify(error);}}
     if(value.type==='wordcraft:document-request'){
@@ -487,14 +495,17 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   const visibility=()=>{if(document.hidden)persist();};document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',persist);
   // The document is a native canvas. Deliver dictation through the same
   // document command as typing so it participates in undo and recovery.
-  let inputGeneration=0,lastCanvasPointer=null;
+  let inputGeneration=0,lastCanvasPointer=null, editorDocument=null, composing=false;
   frame.dataset.webosVoiceTarget='';
   frame.addEventListener('load',()=>{
-    inputGeneration++;lastCanvasPointer=null;
+    inputGeneration++;lastCanvasPointer=null;composing=false;
     const doc=frame.contentDocument;
-    for(const event of ['pointerdown','keydown','beforeinput','compositionstart','paste']){
+    for(const event of ['pointerdown','pointerup','pointercancel','keydown','beforeinput','input','compositionstart','compositionend','paste','cut','drop']){
       doc?.addEventListener(event,e=>{
         inputGeneration++;
+        manualInput?.();
+        if(event==='compositionstart')composing=true;
+        if(event==='compositionend')composing=false;
         if(event==='pointerdown'){
           const rect=e.target.localName==='canvas'?e.target.getBoundingClientRect():null;
           lastCanvasPointer=rect&&rect.width&&rect.height?{
@@ -506,6 +517,22 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       },{capture:true,signal:abort.signal});
     }
   },{signal:abort.signal});
+  if (typeof registerChatEditor === 'function' && !files.temporary && !parentSignal?.aborted) {
+    registerChatEditor(createChatEditor({
+      frame, authorize, nativeCommand,
+      state() {
+        check();
+        const doc = activeState();
+        if (!loaded || phase !== 'ready' || paused || pending() || composing || closeIntent ||
+            !editorDocument || frame.contentDocument !== editorDocument || !doc) return null;
+        return {...target(),revision:doc.revision,generation:inputGeneration,lifecycle:lifecycleRevision,engine:api()};
+      },
+      release() {
+        // A lifecycle pause can outlive the chat action.
+        if (!disposed && loaded && !paused && phase === 'ready') frame.inert = false;
+      }
+    }));
+  }
   frame.codiVoiceCapture=()=>{
     const doc=currentDocument,generation=inputGeneration;
     const valid=()=>loaded&&!disposed&&!paused&&!pending()&&doc===currentDocument&&generation===inputGeneration;
