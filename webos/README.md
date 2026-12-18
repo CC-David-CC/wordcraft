@@ -1,5 +1,11 @@
 # WordCraft integration under development
 
+### Writing alongside qcodex
+
+On a signed-in WebOS account, a linked qcodex terminal can work on the open document while you type. Its cursor has a small flag. Your selection, keyboard focus and scroll position stay in your window. The editor keeps one Undo and Redo history. Switching WebOS workspaces does not move the link. Use **Stop** in qcodex to disconnect. A saved copy with a different name needs a new link.
+
+The host supplies a one-use instruction for the current writer, document and revision. The browser checks it on the editor thread before changing the document. WordCraft runs the native action between frames using a separate selection and restores the local view. A revision change retires the writer’s selection. The signed adapter can issue a fresh body read through the same scoped authorization path. It cannot reuse an old replacement request. Guest sessions do not register a writer. The ordinary review interface remains available to other clients.
+
 The parent owns composition; this maintained fork owns the actual WordCraft engine/UI, its host-save interface and this public mount entrypoint. Upstream native/CLI organization, history and licenses remain intact. Upstream-tracking `main` is separate from the maintained `webos/...` branches. The parent pins an accepted component commit; publication and deployment are separately authorized parent operations.
 
 The parent assembly records qualification of its exact selected component commit and artifact. Later fork changes require a new source-pinned artifact and browser checks; earlier hosted results do not qualify them automatically. Full browser qualification and whole-suite status belong to the parent assembly and deployment record.

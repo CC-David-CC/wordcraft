@@ -164,7 +164,7 @@ function uniqueRange(data, text) {
   return found;
 }
 
-export function createChatEditor({frame, state, authorize, nativeCommand, release}) {
+export function createChatEditor({frame, state, authorize, nativeCommand, release, refresh}) {
   let executing = false, target, epoch = 0;
   const sameTarget = (a,b) => a.engine === b.engine && a.documentId === b.documentId &&
     a.resourceId === b.resourceId && a.instanceId === b.instanceId && a.sessionId === b.sessionId;
@@ -331,5 +331,143 @@ export function createChatEditor({frame, state, authorize, nativeCommand, releas
     if (!nonnegative(value)) throw unavailable();
     return value;
   }
-  return Object.freeze({commands,capture,review,execute,generation,history});
+  // This view belongs to one signed-in qcodex link. The other two chats keep
+  // the ordinary review/snapshot interface above. A writer never focuses the
+  // iframe or uses the keyboard user's selection to decide what to replace.
+  async function openWriter(signal, valid, firstCheck) {
+    if (executing || frame.inert || !valid() || signal.aborted) throw unavailable();
+    const first = {...current()}, win = frame.contentWindow, owner = crypto.randomUUID();
+    if (!win || Object.hasOwn(win,'__webosWordWriter')) throw unavailable();
+    let permit, revision, selected = false;
+    const live = () => !signal.aborted && valid() && frame.contentWindow === win;
+    function ready() {
+      if (!live() || frame.inert) throw unavailable();
+      const now = current();
+      if (!sameTarget(first,now)) throw unavailable();
+      return now;
+    }
+    function gate(key, instruction) {
+      try {
+        if (key !== owner || !live()) return false;
+        if (!instruction) return true;
+        const p = permit;
+        if (!p || p.instruction !== instruction || performance.now() >= p.until) return false;
+        permit = null;
+        p.check();
+        if (ready().generation !== p.generation) return false;
+        p.admitted = true;
+        return true;
+      } catch { return false; }
+    }
+    function close() {
+      permit = null;
+      if (win.__webosWordWriter === gate) {
+        delete win.__webosWordWriter;
+        // Wake an idle page to retire the flag. No edit is queued by this call.
+        try { void first.engine.uiInspect().catch(()=>{}); } catch {}
+      }
+    }
+    Object.defineProperty(win,'__webosWordWriter',{value:gate,configurable:true});
+    signal.addEventListener('abort',close,{once:true});
+
+    async function issue(action,args,check) {
+      check();
+      const generation = ready().generation;
+      const instruction = JSON.stringify({owner,nonce:crypto.randomUUID(),doc:first.documentId,revision,action,args});
+      const p = {instruction,check,generation,until:performance.now()+8000,admitted:false};
+      permit = p;
+      let response;
+      try {
+        response = await first.engine.request('webos.writer',{instruction});
+      } catch (error) {
+        check();
+        if (!p.admitted) throw unavailable();
+        if (error?.message === 'history empty') throw new EditorError('History empty');
+        throw unconfirmed();
+      } finally { permit = null; }
+      check();
+      if (!p.admitted || !live() || typeof response?.revision !== 'string' || !/^\d+$/.test(response.revision)) throw unconfirmed();
+      revision = response.revision;
+      selected = response.selected === true;
+      return response;
+    }
+
+    async function write(id,input,candidate,check) {
+      if (executing || !candidate || !live()) throw unavailable();
+      executing = true;
+      try {
+        const {instanceId,sessionId,documentId,resourceId} = first;
+        if (await authorize(candidate,{instanceId,sessionId,documentId,resourceId,operation:id}) !== true) throw unavailable();
+        const args = argumentsFor(id,input);
+        // Let pending input reach the application before testing its revision.
+        // Both here and at commit, human input always stays enabled.
+        check();
+        await refresh();
+        check();
+        ready();
+        const body = id === 'read-document' && args.scope === 'body';
+        if (!body) {
+          const observed = await issue('check',{},check);
+          if (observed.changed) return {status:'document-changed',applied:false};
+        }
+        explain(id,args,selected);
+        let action, params = {}, result;
+        if (id === 'read-document') {
+          action = body ? 'read-body' : 'read-selection';
+        } else if (id === 'select-text') {
+          const data = await first.engine.request('document.inspect',{doc:Number(documentId),text:true});
+          check();
+          action = 'select';
+          params = {range:uniqueRange(data,args.text),text:args.text};
+          result = {status:'selected'};
+        } else if (id === 'move-cursor') {
+          action = args.position;
+          result = {status:'moved',position:args.position};
+        } else if (id === 'insert-text') {
+          action = selected ? 'replace' : 'insert';
+          params = {text:args.text};
+          result = {status:selected?'replaced':'inserted',saved:false};
+        } else if (id === 'format-selection') {
+          action = args.style;
+          params = {enabled:args.enabled};
+          result = {status:'formatted',style:args.style,enabled:args.enabled,saved:false};
+        } else {
+          action = args.direction;
+          result = {status:args.direction === 'undo'?'undone':'redone'};
+        }
+        const before = revision;
+        const answer = await issue(action,params,check);
+        if (answer.changed) return {status:'document-changed',applied:false};
+        if (id === 'read-document') {
+          const page = excerpt(args.scope,answer.data?.text,args.start);
+          return answer.refreshed ? {...page,refreshed:true} : page;
+        }
+        if ((id === 'insert-text' && (selected || before === revision)) ||
+            (id === 'select-text' && !selected) || (id === 'move-cursor' && selected) ||
+            (id === 'word-history' && before === revision)) throw unconfirmed();
+        // Publish native dirty/recovery state. A later keystroke cannot turn a
+        // completed paste into permission to repeat it.
+        await refresh();
+        check();
+        return result;
+      } catch (error) {
+        if (error instanceof EditorError) {
+          if (error.message === unconfirmed().message) throw error;
+          if (error.message === unavailable().message) return {status:'busy',applied:false};
+          return {status:'refused',applied:false};
+        }
+        throw error;
+      } finally { executing=false; }
+    }
+    executing=true;
+    try {
+      await issue('begin',{},firstCheck);
+      return Object.freeze({write});
+    } catch (error) {
+      close();
+      throw error;
+    } finally { executing=false; }
+  }
+  return Object.freeze({commands,capture,review,execute,generation,history,
+    ...(typeof refresh === 'function' ? {openWriter} : {})});
 }

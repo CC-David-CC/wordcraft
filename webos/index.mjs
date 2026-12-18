@@ -533,7 +533,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   },{signal:abort.signal});
   if (typeof registerChatEditor === 'function' && !files.temporary && !parentSignal?.aborted) {
     registerChatEditor(createChatEditor({
-      frame, authorize, nativeCommand,
+      frame, authorize, nativeCommand, refresh,
       state() {
         check();
         const doc = activeState();
