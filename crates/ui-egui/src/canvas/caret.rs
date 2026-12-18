@@ -221,6 +221,21 @@ pub(crate) fn paint_caret(app: &mut WordApp, ui: &mut Ui, pass: &ToolPass, body:
             ctx.request_repaint_after(std::time::Duration::from_millis(530 - (since_ms as u64 % 530)));
         }
     }
+    // A steady flag distinguishes the other insertion point even in high contrast. Do
+    // not move the user's caret, scroll, start the blink clock or change the IME rect.
+    if let Some((document, revision, point)) = &app.writer_caret
+        && *document == app.session.document_id()
+        && *revision == app.session.rev()
+        && let Some(caret) = doc.caret(point)
+        && let Some(page) = body.pages.iter().find(|p| p.page == caret.page)
+    {
+        let top = page.to_screen(Point::new(f64::from(caret.x), f64::from(caret.top)));
+        let bottom = top + vec2(0.0, caret.height * page.scale as f32);
+        let color = caret_color_at(app, &doc, caret.page, caret.x, caret.top + caret.height / 2.0, zoom_key, dim_body);
+        let flag = top + vec2(0.0, -4.0);
+        let tip = flag + vec2(7.0, 0.0);
+        bars.extend([([flag, bottom], color), ([flag, tip], color), ([tip, top], color)]);
+    }
     let mut report = report_rect(pl.bar);
     if !bars.is_empty() || composition.is_some() {
         // Over the whole view, as the other marks on the page: the marks measure nothing, so a flow placement would give

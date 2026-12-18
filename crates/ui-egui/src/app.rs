@@ -99,6 +99,7 @@ impl WordApp {
         } = window_ui::WindowUi::new(session.document_id());
         WordApp {
             session,
+            writer_caret: None,
             ui: super::prefs::Prefs { tab, backstage, backstage_page, nav_collapsed, ..super::prefs::Prefs::default() },
             services,
             host: std::sync::Arc::new(craft::host::Host::builder(super::APP).i18n(i18n::catalogs()).lang(craft::i18n::Lang::EN).build()),
@@ -337,6 +338,27 @@ impl WordApp {
     /// this one.
     pub(crate) fn modal_open(&self) -> bool {
         self.dialog_host.shows_modal()
+    }
+
+    /// A host writer may work only on an ordinary, editable page between local operations.
+    pub fn writer_ready(&self) -> bool {
+        self.services.host_document.is_some()
+            && self.host_pause.is_none()
+            && !self.modal_open()
+            && !self.ui.backstage
+            && !self.session.view.read_mode
+            && self.saves_in_flight.is_empty()
+            && self.canvas.ime_preedit.is_empty()
+            && self.session.md_source.is_none()
+            && self.session.math.is_none()
+            && self.session.member.is_none()
+            && self.session.column.is_none()
+            && self.session.also_selected.is_empty()
+    }
+
+    /// Show a second insertion point only while its document revision is on screen.
+    pub fn set_writer_caret(&mut self, point: Option<wordcraft_doc::Pos>) {
+        self.writer_caret = point.map(|p| (self.session.document_id(), self.session.rev(), p));
     }
 
     /// The drawn window's dialog host.

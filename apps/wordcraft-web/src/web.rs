@@ -143,7 +143,7 @@ pub fn start() {
                     if let (Some(bridge), Some(files)) = (&app_bridge, hosted_files) {
                         bridge.connect(&mut services, sender.clone(), ctx.clone(), files);
                     }
-                    let requests = crate::api::install(ctx.clone());
+                    let (requests, writer) = crate::api::install(ctx.clone());
                     let mut app = WordApp::new(session, services).with_host(host).with_settings(settings).with_control(ControlChannel::new(requests));
                     app.autosave = false;
                     app.tell_about_font_downloads();
@@ -165,6 +165,7 @@ pub fn start() {
                     }
                     Ok(Box::new(WebShell {
                         app,
+                        writer,
                         input: Default::default(),
                         sender,
                         messages,
@@ -216,6 +217,7 @@ fn copy_out(ctx: &egui::Context, flavors: &[Flavor]) -> Result<usize, ClipboardE
 /// and feed them through the intake.
 struct WebShell {
     app: WordApp,
+    writer: crate::api::WriterChannel,
     input: wordcraft_ui_egui::keys::BrowserInput,
     sender: IntakeSender,
     messages: Rc<RefCell<Vec<String>>>,
@@ -295,6 +297,7 @@ impl eframe::App for WebShell {
         self.paste_document_clipboard(ctx);
         self.app.poll_browser_paste();
         self.app.logic(ctx);
+        self.writer.step(&mut self.app, ctx);
     }
 
     /// Takes the browser's dropped files once per frame, before any pass, and spawns asynchronous

@@ -398,6 +398,8 @@ struct HostAuthor {
 /// The application.
 pub struct WordApp {
     pub session: Session,
+    /// A host writer has a different insertion point. It never owns keyboard or IME focus.
+    pub(crate) writer_caret: Option<(u64, u64, wordcraft_doc::Pos)>,
     pub ui: prefs::Prefs,
     pub services: Services,
     /// The app's host: files, jobs, settings sections and the language, shared with the framework.
