@@ -140,6 +140,8 @@ impl WordApp {
     pub(crate) fn swap_window(&mut self, w: &mut WindowUi) {
         let WordApp {
             // App-wide.
+            // The host writer follows its document id across window swaps.
+            writer_caret: _,
             // A close operation walks every window's documents, so it outlives a window swap.
             closing: _,
             session: _,
