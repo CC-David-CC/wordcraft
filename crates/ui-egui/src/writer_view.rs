@@ -12,6 +12,7 @@ pub struct WriterView {
 
 impl WriterView {
     pub fn enter(s: &mut Session, selection: &Selection) -> Self {
+        s.history_writer(true);
         let view = Self { human: s.take_view(), before: selection.clone(), revision: s.rev() };
         s.set_selection(selection.clone());
         view
@@ -34,6 +35,7 @@ impl WriterView {
             shift(&mut user.focus, &start, &end, &next);
         }
         s.put_view(self.human);
+        s.history_writer(false);
         if pasted {
             s.sel = Selection { anchor: s.doc.clamp(&user.anchor), focus: s.doc.clamp(&user.focus) };
         }

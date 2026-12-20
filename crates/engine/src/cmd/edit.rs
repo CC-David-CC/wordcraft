@@ -49,11 +49,21 @@ fn has_sel(s: &Session) -> Option<&'static str> {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::new("edit.undoHuman","Undo Human Edit","Agents",|s,p|{
+            if !s.undo_human_edit(&p["editId"]){return Err(CmdError::Disabled("The human edit is unavailable, stale or conflicting. Inspect the document.".into()));}
+            sel_result(s)
+        }).params(r#"{"editId":string}"#).pure(),
+        CommandSpec::new("edit.historyMode","Human and agent undo history","Quick Access Toolbar",|s,p|{
+            if let Some(v)=p.get("shared") && !s.set_shared_history(v.as_bool().ok_or_else(||CmdError::Params("Expected a boolean".into()))?) {
+                return Err(CmdError::Disabled("Only the human may choose history mode".into()));
+            }
+            Ok(json!({"shared":s.shared_history()}))
+        }).pure(),
         CommandSpec::new("edit.undo", "Undo", "Quick Access Toolbar", |s, _| {
             if s.step_lifts_protection(false) {
                 return Err(CmdError::Disabled("edit.undo: use Stop Protection to lift the document's protection".into()));
             }
-            s.undo();
+            if s.can_undo() && !s.undo(){return Err(CmdError::Disabled("Another edit overlaps this change. Undo did not change the document.".into()));}
             sel_result(s)
         })
         .key("Mod+Z")
@@ -70,7 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if s.step_lifts_protection(true) {
                 return Err(CmdError::Disabled("edit.redo: use Stop Protection to lift the document's protection".into()));
             }
-            s.redo();
+            if s.can_redo() && !s.redo(){return Err(CmdError::Disabled("Another edit overlaps this change. Redo did not change the document.".into()));}
             sel_result(s)
         })
         .key("Mod+Y / Mod+Shift+Z")

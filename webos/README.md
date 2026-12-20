@@ -250,7 +250,24 @@ open arbitrary script/object/frame origins to get printing working.
 
 The build generates `mcp-tools.json` from the native `tools/list` implementation. Rebuild WordCraft to publish a registry change and start a fresh terminal to pick it up. The catalog can load before the first editor opens. The native CLI reports the same registry through its stdio server. Run `cargo run --locked -p wordcraft-mcp --example webos_registry` to inspect the generated entries.
 
-The browser host chooses one window. The document ID exposed to QCodex is its WebOS window number. A request with a different number fails. The host checks the link, file revision, document and input generation for each invocation. The Rust writer exchanges views synchronously for each engine operation so the keyboard user keeps a separate selection. Both writers use the same document and undo history.
+The browser host chooses one window. The document ID exposed to QCodex is its WebOS window number. A request with a different number fails. The host checks the link, file revision, document and input generation for each invocation. The Rust writer exchanges views synchronously for each engine operation so the keyboard user keeps a separate selection. Both writers edit the same document.
+
+Open **Undo · Separate** in the status bar (**Undo** in a narrow window).
+Under **Human and agent undo history**, **Separate** gives the keyboard user and
+agent individual undo and redo by default. **Shared** lets either one undo
+or redo the next step in chronological order. The menu shows who made the edit.
+Switching keeps the history, with redo in Separate assigned to whoever performed
+the undo. These settings and histories belong to the open document session.
+
+The generated catalog includes 20 tools. For an explicit request to undo a
+human edit, use `inspect_document`, check `latestHumanEdit.label` and pass
+`latestHumanEdit.editId` as `editId` to `mcp__wordcraft__undo_human_edit`.
+The person can redo that edit. The mode stays unchanged. Check the result of
+every operation. A stale link or edit ID, an overlapping replacement, or a
+change that would lift document protection can prevent the undo. Refresh the
+document before deciding what to do next. The ordinary agent history commands
+are `edit.undo` and `edit.redo` through `execute`. A saved DOCX contains the
+resulting content. Reopening it starts a new editing session.
 
 WordCraft handles text, selection, formatting, inspection, tables, rendering, supported navigation shortcuts and body hit testing in the linked editor. Use `list_commands` for the available commands. The browser limits batch operations to 32 commands. New registry entries appear automatically. A new operation that needs desktop facilities also needs a browser implementation and validation before it can run. The reviewed manual controls remain available for existing chat and keyboard workflows.
 

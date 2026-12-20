@@ -53,7 +53,7 @@ fn script() -> Vec<Step> {
         ("select_text", json!({"text": "Hello", "occurrence": 1})),
         ("execute", json!({"command": "format.bold"})),
         ("execute", json!({"command": "no.such.command"})),
-        ("execute", json!({"command": "text.insert", "params": {"text": "x"}, "doc": 99})),
+        ("execute", json!({"command": "text.insert", "params": {"text": "x"}, "doc": 4294967295u64})),
         ("batch", json!({"commands": [{"command": "caret.docEnd"}, {"command": "text.insert", "params": {"text": "!"}}]})),
         ("batch", json!({"commands": [{"command": "no.such"}, {"command": "caret.docEnd"}], "keepGoing": true})),
         ("insert_table", json!({"values": [["a", 1], ["b", 2]], "header": true})),
@@ -69,6 +69,7 @@ fn script() -> Vec<Step> {
         ("screenshot", json!({})),
         ("click", json!({"x": 1, "y": 2})),
         ("key", json!({"key": "B", "cmd": true})),
+        ("undo_human_edit", json!({"editId":"2-3-1","doc":2})),
         ("parity", json!({})),
         ("save_document", json!({"path": "/nonexistent-dir-wc/x.docx"})),
     ]
@@ -165,11 +166,13 @@ fn normalise(mut v: Value, free_text: bool) -> Value {
         }
     }
     // 3. Document ids come from a process-wide counter, so two sessions in one process differ.
-    if let Some(text) = v.pointer_mut("/result/content/0/text")
-        && let Some(Ok(mut j)) = text.as_str().map(serde_json::from_str::<Value>)
-    {
-        zero_ids(&mut j);
-        *text = json!(j.to_string());
+    for path in ["/result/content/0/text", "/result/contents/0/text"] {
+        if let Some(text) = v.pointer_mut(path)
+            && let Some(Ok(mut j)) = text.as_str().map(serde_json::from_str::<Value>)
+        {
+            zero_ids(&mut j);
+            *text = json!(j.to_string());
+        }
     }
     // 4. A tool call refused before the tool runs: the validator's own words.
     if free_text && v.pointer("/result/isError") == Some(&json!(true)) {
@@ -184,6 +187,12 @@ fn zero_ids(v: &mut Value) {
             for (k, x) in o.iter_mut() {
                 if k == "id" && x.is_number() {
                     *x = json!(0);
+                } else if k == "editId"
+                    && let Some((uid, rest)) = x.as_str().and_then(|s| s.split_once('-'))
+                    && uid.parse::<u64>().is_ok()
+                {
+                    // Only the session id varies. Compare the same revision and step.
+                    *x = json!(format!("0-{rest}"));
                 } else {
                     zero_ids(x);
                 }
@@ -409,6 +418,7 @@ fn every_documented_call_passes_the_argument_check() {
         ("inspect_document", json!({"doc": 2})),
         ("render_page", json!({"page": 1, "scale": 0.5, "doc": 2})),
         ("list_documents", json!({})),
+        ("undo_human_edit", json!({"editId":"2-3-1","doc":2})),
         ("parity", json!({})),
         ("screenshot", json!({})),
         ("click", json!({"x": 1, "y": 2, "count": 2, "button": "right", "shift": true, "alt": true, "cmd": true, "ctrl": true, "command": true})),
@@ -419,7 +429,7 @@ fn every_documented_call_passes_the_argument_check() {
         assert_eq!(check_arguments(defs, name, &args), Ok(()), "{name}");
     }
     // Every tool is covered above.
-    assert_eq!(defs.len(), 19);
+    assert_eq!(defs.len(), 20);
 }
 
 /// Hostile and random input never panics or breaks the stream: every reply is one JSON line.

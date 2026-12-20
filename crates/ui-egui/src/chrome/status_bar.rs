@@ -32,6 +32,7 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
     }
     if app.services.host_document.is_some() && super::compact(ui) {
         Bar::new(tl!("Status Bar").to_string(), BarKind::Status).show(ui, |ui, _| {
+            history_menu(app, ui);
             if let Some(message) = app.status_message() {
                 let text = message.text.clone();
                 message.tooltip(text).show(ui);
@@ -56,13 +57,14 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
         })
         .show(ui, |ui, _| {
             if let Ok(mut a) = app.try_borrow_mut() {
-                page.set(Some(readouts(&mut a, ui)));
+                let menu_width = history_menu(&mut a, ui) + ui.spacing().item_spacing.x;
+                page.set(Some((readouts(&mut a, ui), menu_width)));
             }
         });
-    if let (Some((page, whole)), Some(group), Ok(mut a)) = (page.get(), group.get(), app.try_borrow_mut()) {
+    if let (Some(((page, whole), menu_width)), Some(group), Ok(mut a)) = (page.get(), group.get(), app.try_borrow_mut()) {
         // The texts scroll under the controls, and one shown only in part isn't drawn; the page is always shown, so
         // the controls have the bar less the whole page and the bar's pads and gaps.
-        let room = bar.output.response.rect.width() - whole - STATUS_FIT_GAP;
+        let room = bar.output.response.rect.width() - whole - menu_width - STATUS_FIT_GAP;
         // When the readouts after the page fit at their least, the bar narrows them instead of scrolling them, the
         // page last: a page it cut means this step leaves the readouts too little room, whatever the room says.
         let width = if page.width() + 0.5 < whole { group.width().max(room + 1.0) } else { group.width() };
@@ -329,4 +331,44 @@ fn controls(app: &mut WordApp, ui: &mut Ui, fit: usize) -> Option<egui::Rect> {
         });
     });
     super::union(rects)
+}
+
+fn history_menu(app: &mut WordApp, ui: &mut Ui) -> f32 {
+    let mut shared = app.session.shared_history();
+    let label = if ui.ctx().content_rect().width() < 1100.0 {
+        tl!("Undo").to_string()
+    } else {
+        format!("{} · {}", tl!("Undo"), if shared { tl!("Shared") } else { tl!("Separate") })
+    };
+    let mut command = None;
+    let menu = ui.menu_button(label, |ui| {
+        ui.label(tl!("Human and agent undo history"));
+        let separate = ui.radio_value(&mut shared, false, tl!("Separate"));
+        let combined = ui.radio_value(&mut shared, true, tl!("Shared"));
+        if separate.clicked() || combined.clicked() {
+            app.canvas.focus_page_after_pass();
+            ui.close();
+        }
+        ui.separator();
+        for (redo, verb, step) in [(false, tl!("Undo"), app.session.undo_label()), (true, tl!("Redo"), app.session.redo_label())] {
+            let agent = app.session.history_author(redo).unwrap_or(false);
+            let title = step
+                .map_or_else(|| verb.to_string(), |label| format!("{} · {} · {}", verb, if agent { tl!("Agent") } else { tl!("Human") }, tl!(label)));
+            if ui.add_enabled(step.is_some(), egui::Button::new(title)).clicked() {
+                command = Some(if redo { "edit.redo" } else { "edit.undo" });
+                app.canvas.focus_page_after_pass();
+                ui.close();
+            }
+        }
+    });
+    if shared != app.session.shared_history() {
+        let _ = app.session.set_shared_history(shared);
+        ui.ctx().request_repaint();
+    }
+    if let Some(command) = command
+        && let Err(err) = app.run(command, json!({}))
+    {
+        app.status(err.to_string());
+    }
+    menu.response.rect.width()
 }

@@ -56,6 +56,7 @@ pub struct DocState {
     pub(super) hf_return: Option<Selection>,
     pub(super) hf_section: Option<usize>,
     pub(super) history: Vec<Arc<Undo>>,
+    pub(super) history_mode: super::HistoryMode,
     pub(super) undo_evicted: u64,
     pub(super) redo: Vec<Arc<Undo>>,
     pub(super) typing_open: bool,
@@ -115,6 +116,7 @@ impl DocState {
             hf_return: None,
             hf_section: None,
             history: Vec::new(),
+            history_mode: Default::default(),
             undo_evicted: 0,
             redo: Vec::new(),
             typing_open: false,
@@ -221,6 +223,7 @@ impl Session {
             hf_return: _,
             hf_section: _,
             history: _,
+            history_mode: _,
             undo_evicted: _,
             redo: _,
             typing_open: _,
@@ -333,6 +336,7 @@ impl Session {
             hf_return,
             hf_section,
             history,
+            history_mode,
             undo_evicted,
             redo,
             typing_open,
@@ -385,6 +389,7 @@ impl Session {
         swap(&mut self.hf_return, hf_return);
         swap(&mut self.hf_section, hf_section);
         swap(&mut self.history, history);
+        swap(&mut self.history_mode, history_mode);
         swap(&mut self.undo_evicted, undo_evicted);
         swap(&mut self.redo, redo);
         swap(&mut self.typing_open, typing_open);

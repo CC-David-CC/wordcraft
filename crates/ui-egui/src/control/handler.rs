@@ -555,6 +555,9 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
         "document.inspect" => "document.inspect",
         _ => return handle(app, ctx, req),
     };
+    if command == "edit.historyMode" {
+        return err("Only the person can choose the history mode.");
+    }
     if app.no_document.is_some() && matches!(command, "file.new" | "file.open") {
         let result = handle(app, ctx, req);
         if matches!(&result, Reply::Done(v) if v["ok"] == true) && app.no_document.is_none() {
@@ -564,7 +567,7 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
     }
     let read = matches!(command, "document.text" | "document.inspect");
     let position = matches!(command, "caret.docStart" | "caret.docEnd" | "select.text" | "select.range");
-    let history = matches!(command, "edit.undo" | "edit.redo");
+    let history = matches!(command, "edit.undo" | "edit.redo" | "edit.undoHuman");
     if !(read
         || position
         || history

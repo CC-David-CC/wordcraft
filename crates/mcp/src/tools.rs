@@ -159,6 +159,16 @@ fn listed_tools() -> Value {
         ),
         tool("get_text", "Document text", "Body text with tracked deletions omitted.", with_doc(obj(json!({}), &[])), true),
         tool(
+            "undo_human_edit",
+            "Undo Human Edit",
+            "Undo only the most recent human edit identified by inspect_document. Leaves the history mode unchanged. Use only when asked to undo a human edit. If stale or conflicting, inspect again without automatically retrying.",
+            with_doc(obj(
+                json!({"editId":{"type":"string","description":"Exact latestHumanEdit.editId returned by inspect_document."}}),
+                &["editId"]
+            )),
+            false
+        ),
+        tool(
             "inspect_document",
             "Inspect document",
             "Structure: blocks with text, styles, formatting runs, lists, tables (positions and len count UTF-8 bytes, and count each object in a paragraph, such as a bookmark end or a field, as one 3-byte placeholder; a paragraph's text has no placeholders, only the text an object shows, such as a field's result: each entry in objects has off, its position, and textAt and textLen, the place and length in text of what it shows, so text after it starts at position off + 3), sections, parts (headers, footers, notes: their text and fields; a field with perPage true, such as PAGE, NUMPAGES or STYLEREF, shows its own value on each page, so its stored result is not what every page shows: render_page shows it; fieldsTruncated means a part has more than the 200 fields listed; a range field's result, such as a TOC's, is cut at 2000 characters, with resultTruncated), selection, pages.",
@@ -346,6 +356,10 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
             doc,
         )),
         "get_text" => wrap(exec(b, "document.text", json!({}), doc)),
+        "undo_human_edit" => match a.get("editId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 100) {
+            Some(id) => wrap(exec(b, "edit.undoHuman", json!({"editId":id}), doc)),
+            None => ToolResult::error("Inspect the document for the human edit ID."),
+        },
         "inspect_document" => wrap(b.call("document.inspect", addressed(json!({}), doc))),
         "parity" => wrap(b.call("ui.parity", json!({}))),
         // Pictures travel inside the reply (`png`), headless or through the app: no file with a

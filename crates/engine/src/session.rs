@@ -19,6 +19,7 @@ mod history;
 mod ime;
 mod layout;
 mod lifecycle;
+mod participant;
 mod query;
 mod run;
 mod snapshot;
@@ -137,6 +138,7 @@ pub struct Session {
     /// Undo and redo steps. Shared so `run` can snapshot both stacks cheaply (a pointer per
     /// step) and put them back exactly when a command fails.
     history: Vec<Arc<Undo>>,
+    history_mode: HistoryMode,
     /// Undo steps dropped so far because of the undo limit.
     undo_evicted: u64,
     redo: Vec<Arc<Undo>>,
@@ -338,4 +340,11 @@ impl Session {
             }
         }
     }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct HistoryMode {
+    shared: bool,
+    agent: bool,
+    mixed: bool,
 }

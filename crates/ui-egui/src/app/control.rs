@@ -40,7 +40,9 @@ impl WordApp {
         if self.fonts_frames >= 2 {
             while let Some(mut req) = channel.next_request() {
                 #[cfg(not(target_arch = "wasm32"))]
-                let from_agent = req.params.get(AGENT_ROOTS).is_some();
+                // The launcher already binds the channel to the window's roots.
+                // Only older clients repeat them in each request. Both are agents.
+                let from_agent = self.agent_roots().is_some() || req.params.get(AGENT_ROOTS).is_some();
                 let reply = match bind_agent_roots(&mut req.params, self.agent_roots().as_deref()) {
                     #[cfg(not(target_arch = "wasm32"))]
                     Ok(()) if from_agent => control::handle_agent(self, ctx, &req),

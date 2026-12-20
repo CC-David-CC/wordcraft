@@ -115,6 +115,7 @@ impl Session {
             // Which navigated style change Accept/Reject acts on: it checks the selection itself.
             review_target: _,
             history,
+            history_mode: _,
             undo_evicted,
             redo,
             typing_open,

@@ -56,6 +56,7 @@ fn stale_replace_never_uses_the_persons_selection() {
 #[test]
 fn shared_history_and_rejection_preserve_focus() {
     let (mut w, mut s) = start("First");
+    assert!(s.set_shared_history(true));
     s.set_selection(Selection::caret(Pos::body(0, 2)));
     let mine = s.sel.clone();
     for action in ["edit.pasteText", "replace", "bold", "read-selection", "file.save"] {
@@ -160,4 +161,87 @@ fn native_table_and_page_render_leave_the_human_selection_alone() {
     let result = call(&mut w, &mut s, "render_page", json!({"page":1,"scale":0.25}));
     assert_eq!(result["data"]["content"][0]["mimeType"], "image/png");
     assert_eq!(s.selected_text(), "Personal");
+}
+
+#[test]
+fn separate_and_shared_history_are_two_views_of_the_same_edits() {
+    let (mut w, mut s) = start("First");
+    assert!(!s.shared_history());
+    assert!(send(&mut w, &mut s, "insert", json!({"text":" agent"})).is_ok());
+    s.set_selection(Selection::caret(Pos::body(0, 0)));
+    s.run("edit.pasteText", &json!({"text":"Human "})).expect("human insert");
+    let read = |w: &mut Writer, s: &mut Session| send(w, s, "read-body", json!({})).expect("body")["data"]["text"].clone();
+    assert_eq!(read(&mut w, &mut s), "Human First agent");
+    send(&mut w, &mut s, "undo", json!({})).expect("agent undo");
+    assert_eq!(read(&mut w, &mut s), "Human First");
+    s.run("edit.undo", &json!({})).expect("human undo");
+    assert_eq!(read(&mut w, &mut s), "First");
+    send(&mut w, &mut s, "redo", json!({})).expect("agent redo");
+    assert_eq!(read(&mut w, &mut s), "First agent");
+    s.run("edit.redo", &json!({})).expect("human redo");
+    assert_eq!(read(&mut w, &mut s), "Human First agent");
+    assert!(s.set_shared_history(true));
+    send(&mut w, &mut s, "undo", json!({})).expect("shared undo");
+    assert_eq!(read(&mut w, &mut s), "First agent");
+    assert!(s.set_shared_history(false));
+    send(&mut w, &mut s, "redo", json!({})).expect("redo the undo after changing mode");
+    assert_eq!(read(&mut w, &mut s), "Human First agent");
+}
+
+#[test]
+fn undo_human_edit_is_bound_to_a_fresh_inspection_and_redo_stays_human() {
+    let (mut w, mut s) = start("First");
+    let inspect = |w: &mut Writer, s: &mut Session| {
+        let v = call(w, s, "inspect_document", json!({}));
+        let doc: Value = serde_json::from_str(v["data"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        doc["latestHumanEdit"]["editId"].clone()
+    };
+    let stale = inspect(&mut w, &mut s);
+    s.run("edit.pasteText", &json!({"text":" human"})).unwrap();
+    assert_eq!(call(&mut w, &mut s, "inspect_document", json!({}))["changed"], true);
+    let id = inspect(&mut w, &mut s);
+    assert_ne!(id, stale);
+    let undo = |w: &mut Writer, s: &mut Session, id: &Value| call(w, s, "undo_human_edit", json!({"editId":id}))["data"]["isError"].clone();
+    let before = s.rev();
+    assert_eq!(undo(&mut w, &mut s, &stale), true);
+    assert_eq!(before, s.rev());
+    assert_eq!(undo(&mut w, &mut s, &id), false);
+    assert_eq!(s.run("document.text", &json!({})).unwrap()["text"], "First");
+    assert_eq!(undo(&mut w, &mut s, &id), true);
+    assert!(!s.shared_history());
+    s.run("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.run("document.text", &json!({})).unwrap()["text"], "First human");
+}
+
+#[test]
+fn overlapping_replacement_does_not_consume_the_human_history() {
+    let (mut w, mut s) = start("red");
+    call(&mut w, &mut s, "select_text", json!({"text":"red"}));
+    assert_eq!(call(&mut w, &mut s, "type_text", json!({"text":"blue"}))["data"]["isError"], false);
+    let rev = s.rev();
+    assert!(s.run("edit.undo", &json!({})).is_err());
+    assert_eq!(s.rev(), rev);
+    assert_eq!(s.run("document.text", &json!({})).unwrap()["text"], "blue");
+    send(&mut w, &mut s, "undo", json!({})).unwrap();
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.run("document.text", &json!({})).unwrap()["text"], "");
+}
+
+#[test]
+fn cancelling_a_shared_gesture_keeps_agent_edits_and_earlier_human_history() {
+    let (mut w, mut s) = start("First");
+    assert!(s.set_shared_history(true));
+    let mark = s.undo_mark();
+    s.set_selection(Selection::caret(Pos::body(0, 0)));
+    s.run("edit.pasteText", &json!({"text":"Human "})).unwrap();
+    send(&mut w, &mut s, "read-body", json!({})).unwrap();
+    send(&mut w, &mut s, "insert", json!({"text":" agent"})).unwrap();
+    s.merge_undo_since(mark);
+    s.revert_since(mark);
+    assert!(s.shared_history());
+    assert_eq!(s.run("document.text", &json!({})).unwrap()["text"], "First agent");
+    assert_eq!(s.history_author(false), Some(true));
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.run("document.text", &json!({})).unwrap()["text"], "First");
+    assert_eq!(s.history_author(false), Some(false));
 }

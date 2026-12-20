@@ -4,6 +4,87 @@ use wordcraft_doc::para::OBJ;
 use wordcraft_doc::{InlineObject, Paragraph};
 
 impl Session {
+    pub fn latest_human_edit(&self) -> Option<serde_json::Value> {
+        let i = self.history.iter().rposition(|e| !e.agent)?;
+        Some(serde_json::json!({"label":self.history[i].label,"editId":format!("{}-{}-{}",self.document_id(),self.rev(),i)}))
+    }
+    pub(crate) fn undo_human_edit(&mut self, edit_id: &serde_json::Value) -> bool {
+        if !self.history_mode.agent || self.latest_human_edit().is_none_or(|e| e["editId"] != *edit_id) {
+            return false;
+        }
+        let saved = self.history_mode;
+        self.history_mode.shared = false;
+        self.history_mode.agent = false;
+        let done = !self.step_lifts_protection(false) && self.undo();
+        self.history_mode = saved;
+        done
+    }
+    pub fn shared_history(&self) -> bool {
+        self.history_mode.shared
+    }
+    pub fn set_shared_history(&mut self, shared: bool) -> bool {
+        if self.history_mode.agent {
+            return false;
+        }
+        self.history_mode.shared = shared;
+        true
+    }
+    pub fn history_author(&self, redo: bool) -> Option<bool> {
+        self.next_history(redo).map(|u| u.agent)
+    }
+    fn next_history(&self, redo: bool) -> Option<&Undo> {
+        let list = if redo { &self.redo } else { &self.history };
+        list.iter()
+            .rev()
+            .find(|step| {
+                self.history_mode.shared || if redo { step.undone_by_agent == self.history_mode.agent } else { step.agent == self.history_mode.agent }
+            })
+            .map(AsRef::as_ref)
+    }
+    /// A writer boundary ends typing coalescence. Seal the original endpoints
+    /// before interleaved edits make adjacent snapshots unrelated.
+    pub fn history_writer(&mut self, agent: bool) {
+        if self.history_mode.agent == agent {
+            return;
+        }
+        self.history_mode.mixed = true;
+        self.seal_history();
+        self.history_mode.agent = agent;
+        self.typing_open = false;
+        self.join_anchor = false;
+        self.join_next = false;
+        self.clear_ime_joins();
+    }
+    fn seal_history(&mut self) {
+        for stack in [&mut self.history, &mut self.redo] {
+            for i in (0..stack.len()).rev() {
+                if stack[i].expected.is_none() {
+                    let after = stack.get(i + 1).map_or(&self.doc, |next| &next.doc).clone();
+                    Arc::make_mut(&mut stack[i]).expected = Some(Arc::new(after));
+                }
+            }
+        }
+    }
+    fn take_step(&mut self, redo: bool) -> Option<Undo> {
+        let list = if redo { &mut self.redo } else { &mut self.history };
+        let i = list.iter().rposition(|step| {
+            self.history_mode.shared || if redo { step.undone_by_agent == self.history_mode.agent } else { step.agent == self.history_mode.agent }
+        })?;
+        let entry = &list[i];
+        let mut selected = (**entry).clone();
+        if let Some(base) = &entry.expected {
+            selected.doc = super::participant::project(base, &entry.doc, &self.doc)?;
+        }
+        if entry.agent != self.history_mode.agent || entry.expected.as_ref().is_some_and(|e| **e != self.doc) {
+            selected.sel = Selection { anchor: selected.doc.clamp(&self.sel.anchor), focus: selected.doc.clamp(&self.sel.focus) };
+            selected.pending = self.pending.clone();
+            selected.pending_at = self.pending_at.clone();
+            selected.column = None;
+        }
+        list.remove(i);
+        Some(selected)
+    }
+
     /// Snapshot for undo before a change. Returns whether it took a step: typing that is
     /// already in an open step is not a new one.
     pub fn checkpoint(&mut self, label: &str) -> bool {
@@ -12,6 +93,9 @@ impl Session {
         }
         self.typing_open = label == "Typing";
         self.history.push(Arc::new(Undo {
+            agent: self.history_mode.agent,
+            undone_by_agent: false,
+            expected: None,
             label: label.to_string(),
             doc: self.doc.clone(),
             sel: self.sel.clone(),
@@ -23,7 +107,7 @@ impl Session {
             self.history.remove(0);
             self.undo_evicted += 1;
         }
-        self.redo.clear();
+        self.redo.retain(|u| u.undone_by_agent != self.history_mode.agent && u.agent != self.history_mode.agent);
         // The newest step is what a joined command merges into.
         self.join_anchor = true;
         true
@@ -38,6 +122,9 @@ impl Session {
     /// Undo right after an automatic change (AutoFormat, AutoCorrect) reverts only that change.
     pub fn push_undo(&mut self, label: &str, doc: Document, sel: Selection) {
         self.history.push(Arc::new(Undo {
+            agent: self.history_mode.agent,
+            undone_by_agent: false,
+            expected: None,
             label: label.to_string(),
             doc,
             sel,
@@ -135,15 +222,15 @@ impl Session {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.history.is_empty()
+        self.next_history(false).is_some()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.next_history(true).is_some()
     }
 
     pub fn undo_label(&self) -> Option<&str> {
-        self.history.last().map(|u| u.label.as_str())
+        self.next_history(false).map(|u| u.label.as_str())
     }
 
     /// Whether a single stroke Undo restores the same selection in document text.
@@ -158,8 +245,7 @@ impl Session {
     }
 
     fn stroke_history_keeps_selection(&self, redo: bool) -> bool {
-        let steps = if redo { &self.redo } else { &self.history };
-        let (Some(step), Some(stroke)) = (steps.last(), self.registry.get("draw.stroke")) else { return false };
+        let (Some(step), Some(stroke)) = (self.next_history(redo), self.registry.get("draw.stroke")) else { return false };
         if step.label != stroke.label {
             return false;
         }
@@ -171,7 +257,7 @@ impl Session {
     }
 
     pub fn redo_label(&self) -> Option<&str> {
-        self.redo.last().map(|u| u.label.as_str())
+        self.next_history(true).map(|u| u.label.as_str())
     }
 
     /// Undo steps pushed so far, evicted ones included: only grows while steps are added.
@@ -181,7 +267,7 @@ impl Session {
 
     /// The number of undo steps.
     pub fn undo_depth(&self) -> usize {
-        self.history.len()
+        self.history.iter().filter(|u| self.history_mode.shared || u.agent == self.history_mode.agent).count()
     }
 
     /// Where the undo history stands, for [`Session::merge_undo_since`].
@@ -192,8 +278,18 @@ impl Session {
     /// Makes the steps recorded since `mark` one undo step, the first: a drag that applied its
     /// value as it went (a slider in a pane) undoes in one go.
     pub fn merge_undo_since(&mut self, mark: u64) {
-        let keep = mark.saturating_sub(self.undo_evicted).saturating_add(1);
-        self.history.truncate(usize::try_from(keep).unwrap_or(usize::MAX));
+        let start = usize::try_from(mark.saturating_sub(self.undo_evicted)).unwrap_or(usize::MAX);
+        let Some(steps) = self.history.get(start..) else { return };
+        // A gesture may span an incoming edit. Folding those steps together
+        // would silently give the gesture ownership of the other writer's edit.
+        if steps.iter().any(|u| u.agent != self.history_mode.agent) {
+            return;
+        }
+        let endpoint = steps.last().and_then(|step| step.expected.clone());
+        self.history.truncate(start.saturating_add(1));
+        if let Some(step) = self.history.get_mut(start) {
+            Arc::make_mut(step).expected = endpoint;
+        }
     }
 
     /// Takes back every step recorded since `mark` and drops them from redo, so a cancelled gesture leaves no trace.
@@ -202,18 +298,30 @@ impl Session {
         if mark < self.undo_evicted {
             return;
         }
-        while self.undo_mark() > mark && self.undo() {}
-        self.redo.clear();
+        // Cancelling a local gesture only discards its own operations, even
+        // when Undo is currently set to Shared. Keep the other writer's redo.
+        let shared = self.history_mode.shared;
+        self.history_mode.shared = false;
+        let start = usize::try_from(mark - self.undo_evicted).unwrap_or(usize::MAX);
+        while self.history.get(start..).is_some_and(|steps| steps.iter().any(|u| u.agent == self.history_mode.agent)) && self.undo() {}
+        self.history_mode.shared = shared;
+        self.redo.retain(|u| u.undone_by_agent != self.history_mode.agent);
     }
 
     pub fn undo_labels(&self) -> Vec<String> {
-        self.history.iter().rev().map(|u| u.label.clone()).collect()
+        self.history.iter().rev().filter(|u| self.history_mode.shared || u.agent == self.history_mode.agent).map(|u| u.label.clone()).collect()
     }
 
     /// The Undo button's list (#701): the undo steps' labels (English, as commands name them),
     /// newest first, at most [`UNDO_LIST_MAX`].
     pub fn undo_history(&self) -> Vec<&str> {
-        self.history.iter().rev().take(UNDO_LIST_MAX).map(|u| u.label.as_str()).collect()
+        self.history
+            .iter()
+            .rev()
+            .filter(|u| self.history_mode.shared || u.agent == self.history_mode.agent)
+            .take(UNDO_LIST_MAX)
+            .map(|u| u.label.as_str())
+            .collect()
     }
 
     /// Undo the newest `count` steps in one go, as picking an entry in the Undo list does (#701).
@@ -238,8 +346,11 @@ impl Session {
         if let Some(c) = self.autocap.take().filter(|c| c.depth == steps) {
             c.add_exceptions(&mut self.prefs.autocorrect);
         }
-        let Some(u) = self.history.pop().map(Arc::unwrap_or_clone) else { return false };
+        let Some(u) = self.take_step(false) else { return false };
         let cur = Undo {
+            agent: u.agent,
+            undone_by_agent: self.history_mode.agent,
+            expected: self.history_mode.mixed.then(|| Arc::new(u.doc.clone())),
             label: u.label.clone(),
             doc: std::mem::replace(&mut self.doc, u.doc),
             sel: std::mem::replace(&mut self.sel, u.sel),
@@ -257,7 +368,7 @@ impl Session {
 
     /// Would Undo (or Redo) take the document's protection away? Only Stop Protection lifts it.
     pub fn step_lifts_protection(&self, redo: bool) -> bool {
-        let next = if redo { self.redo.last() } else { self.history.last() };
+        let next = self.next_history(redo);
         next.is_some_and(|u| crate::cmd::protect::protection_lifted(&self.doc, &u.doc))
     }
 
@@ -265,8 +376,11 @@ impl Session {
     /// refreshing equation editing and touching layout.
     pub fn redo(&mut self) -> bool {
         self.typing_open = false;
-        let Some(u) = self.redo.pop().map(Arc::unwrap_or_clone) else { return false };
+        let Some(u) = self.take_step(true) else { return false };
         let cur = Undo {
+            agent: u.agent,
+            undone_by_agent: self.history_mode.agent,
+            expected: self.history_mode.mixed.then(|| Arc::new(u.doc.clone())),
             label: u.label.clone(),
             doc: std::mem::replace(&mut self.doc, u.doc),
             sel: std::mem::replace(&mut self.sel, u.sel),

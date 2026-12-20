@@ -555,6 +555,11 @@ impl WordApp {
             return None;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.session.shared_history().hash(&mut h);
+        self.session.undo_label().hash(&mut h);
+        self.session.redo_label().hash(&mut h);
+        self.session.history_author(false).hash(&mut h);
+        self.session.history_author(true).hash(&mut h);
         self.has_document().hash(&mut h);
         self.windows.shown().hash(&mut h);
         self.session.document_id().hash(&mut h);

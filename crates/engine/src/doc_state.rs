@@ -219,6 +219,9 @@ pub struct StashedResults {
 
 #[derive(Clone)]
 pub(super) struct Undo {
+    pub(super) agent: bool,
+    pub(super) undone_by_agent: bool,
+    pub(super) expected: Option<std::sync::Arc<Document>>,
     pub(super) label: String,
     pub(super) doc: Document,
     pub(super) sel: Selection,

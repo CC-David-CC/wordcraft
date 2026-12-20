@@ -132,7 +132,7 @@ fn run(s: &mut Session, action: &str, args: &Value) -> Result<Value, &'static st
         if s.rev() == old {
             return Err("history empty");
         }
-        // History is shared. An undo record may contain the other writer's
+        // A shared undo record may contain the other writer's
         // selection, which must never become an implicit replacement target.
         s.set_selection(Selection::caret(s.doc.end_of(StoryRef::Body)));
     }
@@ -165,6 +165,7 @@ fn supported(id: &str) -> bool {
             | "format.italic"
             | "format.underline"
             | "format.set"
+            | "edit.undoHuman"
             | "edit.undo"
             | "edit.redo"
             | "insert.spreadsheet"

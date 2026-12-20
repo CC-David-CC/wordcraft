@@ -937,6 +937,8 @@ fn inspect(s: &mut Session, v: &Value) -> CmdResult {
         })
         .collect();
     Ok(json!({
+        "latestHumanEdit":s.latest_human_edit(),
+        "historyScope":if s.shared_history() {"everyone"}else{"mine"},
         "blocks": blocks,
         "parts": parts,
         "selection": {"anchor": pos_json(&s.sel.anchor), "focus": pos_json(&s.sel.focus), "text": s.selected_text()},
