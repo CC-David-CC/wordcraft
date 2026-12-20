@@ -1,8 +1,18 @@
 # WordCraft integration under development
 
-### Writing alongside qcodex
+## Writing alongside QCodex
 
-On a signed-in WebOS account, a linked qcodex terminal can work on the open document while you type. Its cursor has a small flag. Your selection, keyboard focus and scroll position stay in your window. The editor keeps one Undo and Redo history. Switching WebOS workspaces does not move the link. Use **Stop** in qcodex to disconnect. A saved copy with a different name needs a new link.
+In a signed-in WebOS session, a linked QCodex terminal can work on the open
+document while you type. A small flag marks the agent's cursor. You keep your
+own selection, keyboard focus and scroll position.
+
+Undo and redo are **Separate** by default. You can switch to **Shared** in the
+status bar to undo edits in the order they happened. See
+[WordCraft tools for QCodex](#wordcraft-tools-for-qcodex) for the history menu,
+the agent's undo commands and the checks on a human edit.
+
+Switching WebOS workspaces keeps the link. Use **Stop** in QCodex to disconnect.
+Save As changes the file you are editing, so reconnect to the new file.
 
 The host supplies a one-use instruction for the current writer, document and revision. The browser checks it on the editor thread before changing the document. WordCraft runs the native action between frames using a separate selection and restores the local view. A revision change retires the writer’s selection. The signed adapter can issue a fresh body read through the same scoped authorization path. It cannot reuse an old replacement request. Guest sessions do not register a writer. The ordinary review interface remains available to other clients.
 
