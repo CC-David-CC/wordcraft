@@ -304,3 +304,24 @@ of Cargo's Git cache, and builds both native binaries offline. Look in
 Choose a fresh target directory for each build. Verify with two different
 documents open. After activating the second window, compare the active document
 reported by `ui_inspect` with the document visible in `screenshot`.
+
+## Browser graphics checks on 20 December 2026
+
+The optimized WordCraft build at [4edf604e](https://github.com/CC-David-CC/wordcraft/commit/4edf604e58d89de8a085ba3c0a6641184cb366f5) passed the same DOCX exercise in six fresh Chromium profiles. For this exercise a dedicated graphics card is optional.
+
+| Browser environment | Desktop, 1360 × 1120 | Touch emulation, 390 × 844 |
+| --- | --- | --- |
+| NVIDIA GeForce GTX 1060, WebGL 2, Chromium 141 | Passed | Passed |
+| Intel UHD 620, WebGL 2 and a hardware WebGPU adapter, Chromium 159 | Passed | Passed |
+| SwiftShader, software WebGL 2, Chromium 159 | Passed | Passed |
+
+The graphics probe checks the adapter available to the browser. It does not measure how much of each document operation ran on that adapter. The touch tests ran on Linux using an emulated viewport. Physical phones still need testing.
+
+### What the tests checked
+
+1. Create a document with a bold heading and two paragraphs. Save it and reopen it. Compare the downloaded document with the original.
+2. Edit a copy. Change the remaining order count from three to four. Add a note by typing into the linked editor, switch workspaces, undo and redo, and check the saved note and heading.
+3. Reject stale and mismatched requests. Interrupt a save before the write. Choose between duplicate file names and verify the other copy is unchanged. Verify the table in the retry document.
+4. Unpack each saved DOCX independently and check the text, paragraph order, bold formatting and table cells.
+
+The tests drove the real browser editor with keyboard and pointer input and exercised all 20 WordCraft tools. The harness used scripted calls, a synthetic account and local file storage. These results cover the editor and browser interface in [the tested WebOS build](https://github.com/CC-David-CC/WebOS/tree/f507bcbe2dab4412c8d76a5152507b2ed90ea2fd). Natural-language model selection, live account synchronization and sustained human editing alongside a running goal require separate checks.
