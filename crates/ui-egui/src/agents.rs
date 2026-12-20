@@ -50,13 +50,14 @@ pub struct Agents {
     default_folder: Option<PathBuf>,
     /// While the agent link serves: what its requests may read and write. Never `None` then.
     roots: Option<Arc<AutomationRoots>>,
+    pub(crate) cursors: std::collections::BTreeMap<u64, (u64, wordcraft_engine::Selection)>,
 }
 
 impl Agents {
     /// Agents through `link` while `switch` lets them in. A link the launch options started
     /// (`AgentLink::from_launch`) keeps serving whatever the switch says.
     pub fn new(link: AgentLink, switch: AgentSwitch) -> Self {
-        Self { link, switch, default_folder: craft::control::agents::default_folder(AGENT_APP_NAME), roots: None }
+        Self { link, switch, default_folder: craft::control::agents::default_folder(AGENT_APP_NAME), roots: None, cursors: Default::default() }
     }
 
     /// `folder` replaces the default agent folder, so a test doesn't touch the person's Documents.
@@ -120,6 +121,8 @@ impl WordApp {
         if !update.changed {
             return;
         }
+        agents.cursors.clear();
+        self.writer_caret = None;
         agents.roots = None;
         if agents.link.status().port.is_some() && !agents.link.status().launch_flags {
             let (roots, problem) = roots_for(&self.ui.integrations.agents, agents.default_folder.as_deref());

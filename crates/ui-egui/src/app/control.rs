@@ -39,7 +39,11 @@ impl WordApp {
         // A request run before the fonts are warm would see a layout with no usable atlas.
         if self.fonts_frames >= 2 {
             while let Some(mut req) = channel.next_request() {
+                #[cfg(not(target_arch = "wasm32"))]
+                let from_agent = req.params.get(AGENT_ROOTS).is_some();
                 let reply = match bind_agent_roots(&mut req.params, self.agent_roots().as_deref()) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Ok(()) if from_agent => control::handle_agent(self, ctx, &req),
                     Ok(()) => control::handle(self, ctx, &req),
                     Err(refused) => Reply::from_result(Err(refused)),
                 };

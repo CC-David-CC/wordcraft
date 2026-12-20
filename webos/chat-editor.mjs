@@ -1,3 +1,4 @@
+import {canonicalPath} from './dialogs.mjs';
 /** Small, reviewed operations on the open native editor. No file operations. */
 const PAGE = 3000;
 const MAX_START = 10000000;
@@ -392,19 +393,86 @@ export function createChatEditor({frame, state, authorize, nativeCommand, releas
       return response;
     }
 
+    // Only the one-use desktop writer may enter here. Keep the host's
+    // file binding and lifecycle outside the synchronous Rust view exchange.
+    async function tool(input,check) {
+      const {name,arguments:args}=input;
+      if (!args || typeof args!=='object' || Array.isArray(args) ||
+          typeof name!=='string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw badInput();
+      const text=value=>({content:[{type:'text',text:JSON.stringify(value)}],isError:false});
+      const refused=message=>({content:[{type:'text',text:message}],isError:true});
+      const observed=await issue('check',{},check);
+      if (observed.changed) return {status:'document-changed',applied:false};
+      const here=ready(), doc=Number(first.documentId);
+      if (args.doc!==undefined && args.doc!==doc) throw badInput();
+      const unchanged=()=>{
+        check();
+        const now=ready();
+        if (now.generation!==here.generation || now.revision!==here.revision) throw unavailable();
+      };
+      if (name==='save_document') {
+        let path=args.path;
+        if (path===undefined && here.resourceId==='draft:'+first.documentId)
+          return refused('Choose a new DOCX file under /workspace.');
+        if (path!==undefined) {
+          if (typeof path!=='string' || !/\.docx$/i.test(path) || /[\x00-\x1f\x7f]/.test(path)) throw badInput();
+          try { path=canonicalPath(path.replace(/^\/workspace\//,'')); } catch { throw badInput(); }
+        }
+        const dest=path??here.resourceId;
+        // Save As uses Files' create-only write. Save on the existing path
+        // uses the original digest and accepted revision, even for equal bytes.
+        const command=dest===here.resourceId?'file.save':'file.saveAs';
+        let saved;
+        try { saved=await nativeCommand(command,{path:dest},first.documentId,unchanged,check); }
+        catch (error) {
+          if (error?.outcome==='unknown') throw unconfirmed();
+          return refused('Save failed. Check Files for a conflict before choosing a different name.');
+        }
+        if (saved?.committed!==true || !saved.documentSave || saved.path!==dest) throw unconfirmed();
+        return {...text({saved:true,path:'/workspace/'+dest,recoveryIncomplete:!!saved.recoveryIncomplete}),
+          status:'saved',savedPath:dest};
+      }
+      if (name==='ui_inspect'||name==='screenshot') {
+        const ui=await first.engine.uiInspect();
+        unchanged();
+        if (ui.ui?.backstage || ui.dialogs?.length || !ui.canvasRect) throw unavailable();
+        if (name==='ui_inspect') {
+          // No preferences, recent files, unlinked windows or account metadata.
+          const {window,canvasRect,pages,scale,dirty}=ui;
+          return text({window,canvasRect,pages,scale,dirty,separateCursor:true,selected});
+        }
+        const image=await first.engine.request('ui.screenshot',{});
+        unchanged();
+        const data=image?.base64??image?.png;
+        if (typeof data!=='string'||!data.startsWith('iVBOR')) return refused('Editor screenshot unavailable. Use render_page.');
+        return {content:[{type:'image',mimeType:'image/png',data}],isError:false};
+      }
+      const bounded={name,arguments:args};
+      if (new TextEncoder().encode(JSON.stringify(bounded)).byteLength>30000) throw badInput();
+      if (name==='batch' && (!Array.isArray(args.commands)||!args.commands.length||args.commands.length>32)) throw badInput();
+      const response=await issue('mcp',bounded,check);
+      if (response.changed) return {status:'document-changed',applied:false};
+      if (!Array.isArray(response.data?.content)) throw unconfirmed();
+      await refresh();
+      check();
+      return response.data;
+    }
+
     async function write(id,input,candidate,check) {
       if (executing || !candidate || !live()) throw unavailable();
       executing = true;
       try {
         const {instanceId,sessionId,documentId,resourceId} = first;
         if (await authorize(candidate,{instanceId,sessionId,documentId,resourceId,operation:id}) !== true) throw unavailable();
-        const args = argumentsFor(id,input);
+        const mcp=id==='wordcraft-mcp';
+        const args = mcp ? structuredClone(input) : argumentsFor(id,input);
         // Let pending input reach the application before testing its revision.
         // Both here and at commit, human input always stays enabled.
         check();
         await refresh();
         check();
         ready();
+        if (mcp) return await tool(args,check);
         const body = id === 'read-document' && args.scope === 'body';
         if (!body) {
           const observed = await issue('check',{},check);

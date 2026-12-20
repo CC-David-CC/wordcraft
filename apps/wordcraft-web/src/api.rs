@@ -88,10 +88,19 @@ impl WriterChannel {
 
     fn commit(&mut self, app: &mut wordcraft_ui_egui::WordApp, input: &Value) -> Result<Value, &'static str> {
         let serialized = input["instruction"].as_str().filter(|s| s.len() <= 32768).ok_or("missing instruction")?;
-        let request: Value = serde_json::from_str(serialized).map_err(|_| "invalid instruction")?;
+        let mut request: Value = serde_json::from_str(serialized).map_err(|_| "invalid instruction")?;
         let owner = request["owner"].as_str().filter(|s| !s.is_empty()).ok_or("missing writer")?;
         if !app.writer_ready() || !permitted(owner, serialized) {
             return Err("writer unavailable");
+        }
+        // Hit-test the last visible page at admission. No synthetic event
+        // goes to the human keyboard focus, menus or another application.
+        if request["action"] == "mcp" && request["args"]["name"] == "click" {
+            let a = &request["args"]["arguments"];
+            if let (Some(x), Some(y)) = (a["x"].as_f64(), a["y"].as_f64()) {
+                let point = egui::pos2(x as f32, y as f32);
+                request["hit"] = json!(wordcraft_ui_egui::canvas::pos_from_screen(app, point));
+            }
         }
         self.writer.apply(&mut app.session, &request)
     }

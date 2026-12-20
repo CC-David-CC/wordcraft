@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 wordcraft-engine = { workspace = true }
+wordcraft-mcp = { workspace = true }
 wordcraft-ui-egui = { workspace = true }
 # The Craft libraries through the facade (storytold/craft-libs): the host messages and bridge, the page command API,
 # browser files, clipboard and appearance, print, settings and the UI shell.

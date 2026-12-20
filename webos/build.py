@@ -223,6 +223,14 @@ def main():
         # optimization pass on every development rebuild. No codec/font/UI is removed.
         command += ['--cargo-profile', 'dev', str(ROOT / 'webos/index.html')]
     subprocess.run(command, cwd=ROOT / 'apps/wordcraft-web', env=env, check=True)
+    # Discovery must also work with no document or running WordCraft window.
+    # This is the desktop registry, including the suite's agent_folders entry.
+    data = subprocess.check_output(['cargo', 'run', '--locked', '--quiet', '-p', 'wordcraft-mcp',
+                                    '--example', 'webos_registry'], cwd=ROOT, env=env)
+    tools = json.loads(data)
+    if not tools or len({tool['name'] for tool in tools}) != len(tools):
+        raise ValueError('Invalid WordCraft tool registry')
+    (output / 'mcp-tools.json').write_bytes(data)
     if git(ROOT, 'rev-parse', 'HEAD') != source_commit or git(ROOT, 'status', '--porcelain'):
         raise RuntimeError('Source changed during the build; preserve outputs as unqualified and build a reviewed commit')
     receipt = finalize(output, fonts, translations, profile=args.profile)

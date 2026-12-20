@@ -195,11 +195,20 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     void work.finally(()=>{if(checkpointRunning===work)checkpointRunning=null;}).catch(()=>{});
     return work;
   }
-  async function nativeCommand(command,params={},doc=currentDocument,dispatchCheck) {
+  let writerSave;
+  async function nativeCommand(command,params={},doc=currentDocument,dispatchCheck,writerCheck) {
     check();if(paused)throw Error('WordCraft is paused while the desktop ends this session.');
     if((command==='file.save'||command==='file.saveAs') && pendingDocuments.has(doc))throw Error('Wait for the pending document operation before saving.');
     const engine = dispatchCheck ? api() : null;
     dispatchCheck?.();
+    // A save crosses a native frame and asynchronous account authorization.
+    // Check the admitted snapshot again at the conditional write boundary.
+    const guard = writerCheck && {writerCheck,doc,command,path:params.path,
+      revision:activeState()?.revision,generation:inputGeneration};
+    if (guard) {
+      if (writerSave) throw Error('Another writer save is pending.');
+      writerSave=guard;
+    }
     commandPending++;
     if (!dispatchCheck) changed();
     try {
@@ -214,7 +223,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         return saved;
       }
       await refresh();return result;
-    } finally {commandPending--;if(!disposed){changed();if(loaded)scheduleCheckpoint();}}
+    } finally {if(guard)writerSave=null;commandPending--;if(!disposed){changed();if(loaded)scheduleCheckpoint();}}
   }
   async function settleSave() {
     // A host acknowledgement is applied by the next native frame. Do not clear
@@ -248,6 +257,13 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       status.textContent=(files.temporary ? 'Saving in this tab…' : 'Saving to your account…');
       const base=destination===original?.path ? original : null;
       const options={signal:abort.signal,...(base?.acceptedRevision ? {previousRevision:base.acceptedRevision} : {})};
+      if(writerSave){
+        const g=writerSave;
+        g.writerCheck();
+        if(!message.documentSave || g.doc!==documentId || g.path!==destination || g.command!==message.operation ||
+           g.revision!==message.revision || g.generation!==inputGeneration || composing ||
+           g.revision!==activeState()?.revision)throw Error('The document changed before saving. Read the current draft first.');
+      }
       const saved=identity(destination,await files.write(destination,new Blob([message.bytes]),base?.sha256??null,options));check();
       if(base?.acceptedRevision&&!saved.acceptedRevision)throw Error('Save did not confirm the new file revision. Refresh Files before continuing.');
       if(message.documentSave){bindings.set(documentId,saved);needsCopy=false;changed();}

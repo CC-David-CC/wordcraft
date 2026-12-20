@@ -539,3 +539,108 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) 
         }
     }
 }
+
+/// Only the live MCP path, after the window checked the agent's folder roots.
+/// Keep the existing control handler for window and file operations. Never
+/// install a second view across an operation that can switch the document.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
+    use crate::writer_view::WriterView;
+    use wordcraft_doc::StoryRef;
+    use wordcraft_engine::Selection;
+
+    let p = &req.params;
+    let command = match req.method.as_str() {
+        "engine.execute" | "command" => p["command"].as_str().unwrap_or_default(),
+        "document.inspect" => "document.inspect",
+        _ => return handle(app, ctx, req),
+    };
+    if app.no_document.is_some() && matches!(command, "file.new" | "file.open") {
+        let result = handle(app, ctx, req);
+        if matches!(&result, Reply::Done(v) if v["ok"] == true) && app.no_document.is_none() {
+            app.ui.backstage = false;
+        }
+        return result;
+    }
+    let read = matches!(command, "document.text" | "document.inspect");
+    let position = matches!(command, "caret.docStart" | "caret.docEnd" | "select.text" | "select.range");
+    let history = matches!(command, "edit.undo" | "edit.redo");
+    if !(read
+        || position
+        || history
+        || matches!(
+            command,
+            "document.selection"
+                | "text.insert"
+                | "text.newParagraph"
+                | "edit.pasteText"
+                | "format.set"
+                | "format.bold"
+                | "format.italic"
+                | "format.underline"
+                | "insert.spreadsheet"
+        ))
+    {
+        return handle(app, ctx, req);
+    }
+    let doc = match addressed(app, p) {
+        Ok(id) => id.unwrap_or_else(|| app.session.document_id()),
+        Err(e) => return err(e),
+    };
+    if app.no_document == Some(doc) {
+        return err(NO_DOCUMENT);
+    }
+    if app.host_pause.is_some() || app.modal_open() || !app.canvas.ime_preedit.is_empty() {
+        return err("Finish the open dialog or composition before editing.");
+    }
+    if let Err(e) = app.check_document_operation(command, doc) {
+        return err(e);
+    }
+    let Some(agents) = app.agents.as_mut() else { return err("Agent link closed") };
+    agents.cursors.retain(|id, _| app.session.is_open(*id));
+    let previous = agents.cursors.get(&doc).cloned();
+    let selection = |s: &Session| match &previous {
+        Some((rev, sel)) if *rev == s.rev() => Ok(sel.clone()),
+        Some(_) if !(read || position || history) => Err("The document changed. Read it and reselect the intended text."),
+        _ => Ok(Selection::caret(s.doc.end_of(StoryRef::Body))),
+    };
+    let finish = |s: &Session, sel| {
+        let after = if history { Selection::caret(s.doc.end_of(StoryRef::Body)) } else { sel };
+        (s.rev(), after)
+    };
+    let (outcome, cursor) = if doc == app.session.document_id() {
+        let sel = match selection(&app.session) {
+            Ok(v) => v,
+            Err(e) => return err(e),
+        };
+        let view = WriterView::enter(&mut app.session, &sel);
+        let answer = handle(app, ctx, req);
+        let after = view.restore(&mut app.session, command);
+        (answer, finish(&app.session, after))
+    } else {
+        let parked = app.parked.get_mut(&doc);
+        let args = if req.method == "document.inspect" { p.clone() } else { p.get("params").cloned().unwrap_or(json!({})) };
+        let result = app.session.with_document(doc, |s| {
+            let sel = selection(s)?;
+            let view = WriterView::enter(s, &sel);
+            let answer = run_parked_command(s, parked, command, &args);
+            let after = view.restore(s, command);
+            Ok::<_, &str>((Reply::from_result(answer.map_err(|e| e.to_string())), finish(s, after)))
+        });
+        match result {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return err(e),
+            Err(e) => return err(e),
+        }
+    };
+    if matches!(&outcome,Reply::Done(v) if v["ok"]==true) {
+        if doc == app.session.document_id() {
+            app.set_writer_caret(Some(cursor.1.focus.clone()));
+            ctx.request_repaint();
+        }
+        if let Some(a) = app.agents.as_mut() {
+            a.cursors.insert(doc, cursor);
+        }
+    }
+    outcome
+}

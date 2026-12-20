@@ -25,10 +25,10 @@ mod api;
 mod host;
 #[cfg(any(target_arch = "wasm32", test))]
 mod page_params;
-#[cfg(any(target_arch = "wasm32", test))]
-mod writer;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(any(target_arch = "wasm32", test))]
+mod writer;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

@@ -9,6 +9,7 @@ mod tests;
 use serde_json::{Value, json};
 use wordcraft_doc::{Pos, StoryRef};
 use wordcraft_engine::{Selection, Session};
+use wordcraft_mcp::{Backend, tools};
 
 #[derive(Default)]
 pub(super) struct Writer {
@@ -60,50 +61,28 @@ impl Writer {
             return Ok(json!({"revision":s.rev().to_string(),"selected":!self.selection.is_collapsed()}));
         }
 
-        let before = self.selection.clone();
-        let human = s.take_view();
-        let mut user = human.selection().clone();
-        s.set_selection(before.clone());
-        let result = run(s, action, &request["args"]);
-        // Always put the actual window back, including on rejected commands.
-        let after = s.sel.clone();
-        let pasted = s.rev() != self.revision && matches!(action, "insert" | "replace");
-        if pasted {
-            let (start, end) = before.ordered();
-            shift(&mut user.anchor, &start, &end, &after.focus);
-            shift(&mut user.focus, &start, &end, &after.focus);
-        }
-        s.put_view(human);
-        if pasted {
-            s.sel = Selection { anchor: s.doc.clamp(&user.anchor), focus: s.doc.clamp(&user.focus) };
-        }
+        let args = &request["args"];
+        let data = if action == "mcp" {
+            let name = args["name"].as_str().ok_or("missing tool")?;
+            let mut target = LinkedDocument { s, writer: self, hit: request.get("hit") };
+            tools::call_tool(&mut target, name, &args["arguments"]).to_value()
+        } else {
+            self.in_view(s, action, |s| run(s, action, args))?
+        };
+        Ok(json!({"revision":s.rev().to_string(),"selected":!self.selection.is_collapsed(),"data":data,"refreshed":changed}))
+    }
+
+    // Exchange views for each command, including each member of an MCP batch.
+    // A keypress or layout pass must never observe the agent's active view.
+    fn in_view<T, E>(&mut self, s: &mut Session, action: &str, f: impl FnOnce(&mut Session) -> Result<T, E>) -> Result<T, E> {
+        let view = wordcraft_ui_egui::writer_view::WriterView::enter(s, &self.selection);
+        let result = f(s);
+        let after = view.restore(s, action);
         if result.is_ok() {
             self.selection = after;
             self.revision = s.rev();
         }
-        let data = result?;
-        Ok(json!({"revision":s.rev().to_string(),"selected":!self.selection.is_collapsed(),"data":data,"refreshed":changed}))
-    }
-}
-
-/// Rebase a human endpoint after an ordinary body paste. Offsets are UTF-8 bytes,
-/// paths account for inserted paragraphs. Keep a coincident insertion point on
-/// the near side so neither writer ends up typing into the other's text.
-fn shift(pos: &mut Pos, start: &Pos, end: &Pos, next: &Pos) {
-    if pos.story != StoryRef::Body || &*pos <= start || start.path != end.path || end.story != next.story {
-        return;
-    }
-    if pos.path == end.path {
-        if pos.off < end.off {
-            *pos = start.clone();
-        } else {
-            pos.off = next.off.saturating_add(pos.off - end.off);
-            pos.path = next.path.clone();
-        }
-    } else if let ([old], [new], Some(index)) = (end.path.0.as_slice(), next.path.0.as_slice(), pos.path.0.first_mut())
-        && *index > *old
-    {
-        *index = new.saturating_add(*index - *old);
+        result
     }
 }
 
@@ -161,4 +140,130 @@ fn run(s: &mut Session, action: &str, args: &Value) -> Result<Value, &'static st
         return Err("selection changed");
     }
     Ok(Value::Null)
+}
+
+/// The native tool registry translates tools to control methods. Only this
+/// backend determines which methods can run inside a linked account document.
+/// No arbitrary engine, clipboard, filesystem or window dispatch.
+struct LinkedDocument<'a> {
+    s: &'a mut Session,
+    writer: &'a mut Writer,
+    hit: Option<&'a Value>,
+}
+
+fn supported(id: &str) -> bool {
+    matches!(
+        id,
+        "caret.docStart"
+            | "caret.docEnd"
+            | "select.text"
+            | "text.insert"
+            | "document.text"
+            | "document.inspect"
+            | "document.selection"
+            | "format.bold"
+            | "format.italic"
+            | "format.underline"
+            | "format.set"
+            | "edit.undo"
+            | "edit.redo"
+            | "insert.spreadsheet"
+    )
+}
+
+impl LinkedDocument<'_> {
+    fn execute(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
+        if !supported(id) || !params.is_object() {
+            return Err("Command unavailable on the linked WordCraft cursor. Use list_commands.".into());
+        }
+        let selected = !self.writer.selection.is_collapsed();
+        if id.starts_with("format.") && !selected {
+            return Err("Select the text to format on the agent cursor first.".into());
+        }
+        match id {
+            "edit.undo" | "edit.redo" => {
+                let action = if id == "edit.undo" { "undo" } else { "redo" };
+                return self.writer.in_view(self.s, action, |s| run(s, action, &json!({}))).map_err(String::from);
+            }
+            "select.text" | "document.text" | "document.inspect" => params["story"] = json!("body"),
+            "text.insert" => {
+                let text = params["text"].as_str().ok_or("Missing text")?;
+                if text.is_empty() || text.chars().count() > 1200 || text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n')) {
+                    return Err("Use 1–1200 text characters per insertion.".into());
+                }
+                params = json!({"raw":true, "text":text, "paragraphs":params["paragraphs"]==true});
+            }
+            "insert.spreadsheet" if selected || self.writer.point().path.0.len() != 1 => {
+                return Err("Place the agent cursor in a body paragraph before adding a table.".into());
+            }
+            _ => {}
+        }
+        self.writer.in_view(self.s, id, |s| s.run(id, &params).map_err(|e| e.to_string()))
+    }
+}
+
+impl Backend for LinkedDocument<'_> {
+    fn has_ui(&self) -> bool {
+        true
+    }
+    fn describe(&self) -> String {
+        "linked WordCraft document".into()
+    }
+    fn call(&mut self, method: &str, p: Value) -> Result<Value, String> {
+        if wordcraft_mcp::doc_param(&p)?.is_some_and(|id| id != self.s.document_id()) {
+            return Err("Wrong linked document.".into());
+        }
+        match method {
+            "engine.commands" => {
+                let mut descriptions = self.s.registry.describe();
+                if let Some(items) = descriptions.as_array_mut() {
+                    items.retain(|c| c["id"].as_str().is_some_and(supported));
+                }
+                Ok(descriptions)
+            }
+            "engine.execute" => self.execute(p["command"].as_str().unwrap_or_default(), p["params"].clone()),
+            "document.inspect" => self.execute("document.inspect", json!({})),
+            "ui.parity" => Ok(wordcraft_engine::catalog::parity(&self.s.registry)),
+            "ui.render" => {
+                if p["scale"].as_f64().is_none_or(|n| !(0.1..=2.0).contains(&n)) {
+                    return Err("Choose a page scale between 0.1 and 2.".into());
+                }
+                wordcraft_mcp::render_page(self.s, &p)
+            }
+            "ui.click" => {
+                if ["alt", "ctrl", "cmd", "command", "shift"].iter().any(|k| p[k] == true)
+                    || p.get("button").is_some_and(|b| b != "left")
+                    || p.get("count").is_some_and(|n| n != 1)
+                {
+                    return Err("Use a single left click on the body of the document.".into());
+                }
+                let pos: Pos = serde_json::from_value(self.hit.cloned().unwrap_or_default()).map_err(|_| "Click on a visible document page.")?;
+                if pos.story != StoryRef::Body || self.s.doc.clamp(&pos) != pos {
+                    return Err("Click in the document body.".into());
+                }
+                self.writer.selection = Selection::caret(pos);
+                Ok(json!({"moved":true}))
+            }
+            "ui.key" => {
+                let modifier = ["ctrl", "cmd", "command"].iter().any(|k| p[k] == true);
+                let key = p["key"].as_str().unwrap_or_default().to_ascii_lowercase();
+                if p["alt"] == true {
+                    return Err("No application shortcuts.".into());
+                }
+                let id = match (modifier, p["shift"] == true, key.as_str()) {
+                    (true, false, "home") => "caret.docStart",
+                    (true, false, "end") => "caret.docEnd",
+                    (true, false, "z") => "edit.undo",
+                    (true, true, "z") | (true, false, "y") => "edit.redo",
+                    (true, false, "b") => "format.bold",
+                    (true, false, "i") => "format.italic",
+                    (true, false, "u") => "format.underline",
+                    (false, false, "enter" | "return") => return self.execute("text.insert", json!({"text":"\n","paragraphs":true})),
+                    _ => return Err("Unsupported shortcut on the agent cursor.".into()),
+                };
+                self.execute(id, json!({}))
+            }
+            _ => Err("This control method requires the WordCraft desktop or WebOS Files.".into()),
+        }
+    }
 }

@@ -21,6 +21,8 @@
 mod handler;
 mod screenshots;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use handler::handle_agent;
 pub(crate) use handler::{close_refused, quit_refused};
 pub use handler::{handle, inspect};
 #[cfg(test)]

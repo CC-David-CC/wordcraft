@@ -88,19 +88,22 @@ fn answer_on(session: &mut Session, method: &str, params: Value) -> Result<Value
         "engine.commands" => Ok(session.registry.describe()),
         "document.inspect" => session.run("document.inspect", &params).map_err(|e| e.to_string()),
         "ui.parity" => Ok(wordcraft_engine::catalog::parity(&session.registry)),
-        "ui.render" | "render.page" => {
-            let page = params.get("page").and_then(Value::as_u64).unwrap_or(1).max(1);
-            let page = usize::try_from(page).unwrap_or(usize::MAX).saturating_sub(1);
-            let scale = params.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.1, 4.0) as f32;
-            let l = session.layout();
-            let pg = l.pages.get(page).ok_or_else(|| format!("no page {}", page.saturating_add(1)))?;
-            let img = wordcraft_render::render_page(&session.doc, pg, scale, &Default::default());
-            let png = img.to_png();
-            Ok(json!({"png": wordcraft_engine::cmd::insert::base64_encode(&png), "width": img.width, "height": img.height, "pages": l.pages.len()}))
-        }
+        "ui.render" | "render.page" => render_page(session, &params),
         m if m.starts_with("ui.") => Err(format!("`{m}` {NEEDS_APP}")),
         other => session.run(other, &params).map_err(|e| e.to_string()),
     }
+}
+
+/// Render one page of the already selected session without exposing file commands.
+pub fn render_page(session: &mut Session, params: &Value) -> Result<Value, String> {
+    let page = params.get("page").and_then(Value::as_u64).unwrap_or(1).max(1);
+    let page = usize::try_from(page).unwrap_or(usize::MAX).saturating_sub(1);
+    let scale = params.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.1, 4.0) as f32;
+    let l = session.layout();
+    let pg = l.pages.get(page).ok_or_else(|| format!("no page {}", page.saturating_add(1)))?;
+    let img = wordcraft_render::render_page(&session.doc, pg, scale, &Default::default());
+    let png = img.to_png();
+    Ok(json!({"png": wordcraft_engine::cmd::insert::base64_encode(&png), "width": img.width, "height": img.height, "pages": l.pages.len()}))
 }
 
 impl Default for Headless {

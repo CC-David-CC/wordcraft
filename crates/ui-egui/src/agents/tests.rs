@@ -231,3 +231,24 @@ fn a_request_runs_only_for_the_roots_the_window_confines_agents_to() {
     assert!(bind_agent_roots(&mut params, None).is_ok() && params == serde_json::json!({"command": "file.save"}), "no roots sent");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn agent_selection_never_replaces_the_typists_caret() {
+    let dir = Folder::new("writer");
+    let ctx = crate::test_harness::context();
+    let mut app = linked(&dir, AgentSwitch::fixed(true, true));
+    let send = |app: &mut WordApp, command: &str, params: serde_json::Value| {
+        let (request, _reply) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+        matches!(control::handle_agent(app, &ctx, &request), Reply::Done(result) if result["ok"] == true)
+    };
+    app.session.run("text.insert", &json!({"text":"First line."})).unwrap();
+    let before = app.session.sel.clone();
+    assert!(send(&mut app, "select.text", json!({"text":"First","occurrence":1})));
+    assert_eq!(app.session.sel, before);
+    app.session.run("text.insert", &json!({"text":" Human."})).unwrap();
+    assert!(!send(&mut app, "text.insert", json!({"text":"Stale."})));
+    assert!(send(&mut app, "caret.docEnd", json!({})));
+    assert!(send(&mut app, "text.newParagraph", json!({})));
+    assert!(send(&mut app, "text.insert", json!({"text":"Agent."})));
+    assert_eq!(app.session.doc.plain_text(wordcraft_doc::StoryRef::Body), "First line. Human.\nAgent.");
+}
