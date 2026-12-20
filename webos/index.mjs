@@ -25,6 +25,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   source.searchParams.set('host', 'parent'); source.searchParams.set('author', displayName); source.searchParams.set('documentHost', '1');
   if (/^[A-Za-z0-9_:-]{1,256}$/.test(profileId)) source.searchParams.set('hostProfile', profileId);
   const element = document.createElement('div'), frame = document.createElement('iframe'), statusBar = document.createElement('footer'), status = document.createElement('div'), recoveryStatus = document.createElement('div'), retryButton = document.createElement('button');
+  frame.inert = true;
   element.className = 'webos-wordcraft'; frame.title = 'WordCraft document'; frame.allow = 'clipboard-read; clipboard-write';
   status.className = 'webos-wordcraft-status'; status.setAttribute('role', 'status'); recoveryStatus.className = 'webos-wordcraft-recovery'; recoveryStatus.setAttribute('role', 'status');
   statusBar.className = 'webos-wordcraft-statusbar'; statusBar.append(status, recoveryStatus);
@@ -73,7 +74,24 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     readyResolve, readyReject, initializing = false, nativeReady = false, paused = false, lease = null, closeIntent = null, timer,
     recoveryState = recovery ? 'ready' : 'unavailable', needsCopy = false, deferredRecovery = false, checkpointTail = Promise.resolve(), checkpointSequence = 0, checkpointRunning = null, checkpointRequested = false, lastCheckpoint = Date.now(), commandPending = 0;
   const ready = new Promise((resolve, reject) => {readyResolve = resolve; readyReject = reject}); ready.catch(() => {});
-  const check = () => { if (disposed || abort.signal.aborted) throw new DOMException('Editor view closed.', 'AbortError'); files.check(); };
+  // The native text agent focuses its own input before it reports ready.
+  // Inert on the iframe alone does not block focus inside its document.
+  let startupRoot = null;
+  function holdStartupFocus(doc) {
+    const root = doc?.documentElement;
+    if (root && !root.inert) {
+      root.inert = true;
+      startupRoot = root;
+    }
+  }
+  const check = () => {
+    if (disposed || abort.signal.aborted) throw new DOMException('Editor view closed.', 'AbortError');
+    if (nativeReady && !loaded && (frame.contentDocument !== editorDocument ||
+        (startupRoot && editorDocument?.documentElement !== startupRoot))) {
+      throw Error('The WordCraft frame changed during startup. Close this window and try again.');
+    }
+    files.check();
+  };
   const api = () => { check(); const value = frame.contentWindow?.wordcraft; if (!value || typeof value.request !== 'function') throw Error('WordCraft command interface unavailable.'); return value; };
   const dialogs = createDialogs({element, temporary: files.temporary, signal: abort.signal, check, onChange: () => changed(),
     onClose(kind){if(kind==='path'&&!disposed&&loaded&&!paused){try{focusEditor();}catch(error){notify(error);}}}
@@ -434,7 +452,9 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(files.temporary ? 'New temporary document.' : 'New document; not saved to your account.');
         }
       }
-      await api().execute('ui.backstage',{value:false});check();await refresh();loaded=true;phase='ready';frame.inert=false;changed();readyResolve();
+      await api().execute('ui.backstage',{value:false});check();await refresh();check();
+      if (startupRoot) { startupRoot.inert = false; startupRoot = null; }
+      loaded=true;phase='ready';frame.inert=false;changed();readyResolve();
       if(draft||imported)scheduleCheckpoint();
       imported=null;
     }catch(error){if(!disposed){phase='unavailable';loadError=error.message;status.textContent='Could not open '+(resource?.path||'this document')+': '+error.message+' Retry when it is available.';retryButton.textContent='Retry';retryButton.hidden=false;readyReject(error);}throw error;}
@@ -511,6 +531,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if(phase==='failed')return;
     if(value.type==='wordcraft:ready'&&!nativeReady){
       editorDocument=frame.contentDocument;nativeReady=true;
+      holdStartupFocus(editorDocument);
       void initialize().catch(error=>{if(phase==='loading')startupFailed(error);else notify(error);});
     }
     if(value.type==='wordcraft:save')void save(value);
@@ -543,6 +564,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     const doc=frame.contentDocument;
     if(!nativeReady && phase==='loading'){
       if(!doc){frameFailed();return;}
+      holdStartupFocus(doc);
       const failed=()=>{if(frame.contentDocument===doc)frameFailed();};
       frame.contentWindow.addEventListener('error',failed,{signal:abort.signal});
       frame.contentWindow.addEventListener('unhandledrejection',failed,{signal:abort.signal});
@@ -619,7 +641,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if(disposed)return;disposed=true;phase='disposed';parentSignal?.removeEventListener('abort',dispose);clearTimeout(timer);abort.abort();recovery?.close();
     messageTitles.disconnect();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',persist);listeners.clear();bindingListeners.clear();
     readyReject(new DOMException('Editor view closed.','AbortError'));for(const done of completions.values())done.reject(new DOMException('Editor view closed; verify any pending save before retrying.','AbortError'));
-    frame.src='about:blank';frame.remove();element.remove();bindings.clear();
+    frame.src='about:blank';frame.remove();startupRoot=null;element.remove();bindings.clear();
   }
   if(parentSignal?.aborted)dispose();else parentSignal?.addEventListener('abort',dispose,{once:true});if(!disposed)frame.src=source.href;
   return Object.freeze({element,dispose,ready,execute,requestClose,lifecycle,

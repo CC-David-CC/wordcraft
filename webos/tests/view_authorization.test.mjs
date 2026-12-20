@@ -916,6 +916,8 @@ test('Later leaves no writer for the original request and manual draft recovery 
   }});
   const choose = label => f.view.element.lastElementChild.lastElementChild.children
     .find(button => button.textContent === label).dispatchEvent(new Event('click'));
+  const root = f.frame.contentDocument.documentElement = new Element();
+  f.frame.dispatchEvent(new Event('load'));
   f.emit({type:'wordcraft:ready'});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.state.settled, false);
@@ -923,12 +925,16 @@ test('Later leaves no writer for the original request and manual draft recovery 
   await f.view.ready;
   assert.equal((await f.view.inspect()).phase, 'recovery');
   assert.equal(f.view.fileBinding.snapshot().loaded, false);
+  assert.equal(root.inert, true);
+  assert.equal(f.view.focus(), false);
   assert.equal(await f.editor.capture(), null);
   assert.equal(f.calls.length, 0);
   const retry = f.view.retry();
   await new Promise(resolve => setImmediate(resolve));
   choose('Recover draft');
   await retry;
+  assert.equal(root.inert, false);
+  assert.equal(f.frame.inert, false);
   assert.equal((await f.view.inspect()).phase, 'ready');
   assert.equal(f.calls.filter(c => c.args?.command === 'document.restoreSnapshot').length, 1);
   assert.equal((await f.editor.capture()).resourceId, 'draft:1');
@@ -961,4 +967,54 @@ test('an invalidated file context at the native handshake ends the original requ
   assert.equal(f.view.fileBinding.snapshot().loaded, false);
   assert.equal(f.calls.length, 0);
   assert.equal(f.writes.length, 0);
+});
+
+test('native startup cannot take focus and normal keyboard work resumes after initialization', {timeout:2000}, async t => {
+  const gate = Promise.withResolvers();
+  const f = await opening(t, {inspectFrame:() => gate.promise});
+  const doc = f.frame.contentDocument, root = doc.documentElement = new Element();
+  assert.equal(f.frame.inert, true);
+  f.frame.dispatchEvent(new Event('load'));
+  assert.equal(root.inert, true);
+  assert.equal(f.view.focus(), false);
+  f.emit({type:'wordcraft:ready'});
+  assert.equal(root.inert, true);
+  gate.resolve();
+  await f.view.ready;
+  assert.equal(root.inert, false);
+  assert.equal(f.frame.inert, false);
+  assert.equal(f.calls.some(c => c.method === 'ui.focus'), false);
+  assert.equal(f.view.focus(), true);
+  assert.equal(f.calls.filter(c => c.method === 'ui.focus').length, 1);
+  const before = f.editor.generation();
+  doc.dispatchEvent(new Event('beforeinput'));
+  assert.ok(f.editor.generation() > before);
+});
+
+test('native handshake before load does not leave a ready document inert', {timeout:2000}, async t => {
+  const f = await opening(t);
+  const root = f.frame.contentDocument.documentElement = new Element();
+  f.emit({type:'wordcraft:ready'});
+  assert.equal(root.inert, true);
+  await f.view.ready;
+  f.frame.dispatchEvent(new Event('load'));
+  assert.equal(root.inert, false);
+  assert.equal(f.frame.inert, false);
+});
+
+test('initialization cannot release a replacement frame', {timeout:2000}, async t => {
+  const gate = Promise.withResolvers();
+  const f = await opening(t, {inspectFrame:() => gate.promise});
+  const original = f.frame.contentDocument.documentElement = new Element();
+  f.frame.dispatchEvent(new Event('load'));
+  f.emit({type:'wordcraft:ready'});
+  const replacement = Object.assign(new Element(), {inert:true});
+  f.frame.contentDocument = Object.assign(new Element(), {documentElement:replacement});
+  f.frame.dispatchEvent(new Event('load'));
+  gate.resolve();
+  await assert.rejects(f.view.ready, /frame changed/);
+  assert.equal(original.inert, true);
+  assert.equal(replacement.inert, true);
+  assert.equal(f.frame.inert, true);
+  assert.equal(f.calls.length, 0);
 });
