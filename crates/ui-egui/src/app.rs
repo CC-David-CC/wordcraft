@@ -495,6 +495,9 @@ impl WordApp {
         } else {
             self.window_ui(ui);
         }
+        // Settle the capture once per frame after windows_ui restores the
+        // foreground document. Individual window paints can show parked files.
+        self.control_ui(ui.ctx());
     }
 
     /// Lay out the drawn window. A command that brings another window's state in (New, Open,
@@ -528,7 +531,5 @@ impl WordApp {
             // Typing and formatting land here, after `logic` has reported.
             self.report_dirty();
         }
-        // The synthetic step this frame took is done even when drawing ended early.
-        self.control_ui(&ctx);
     }
 }

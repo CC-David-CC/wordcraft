@@ -262,6 +262,29 @@ fn an_embedded_host_does_not_close_a_cached_child_viewport() {
 }
 
 #[test]
+fn only_the_active_window_paint_advances_a_queued_screenshot() {
+    let mut rig = Rig::new();
+    let mut a = app("Root draft");
+    rig.frames(&mut a, 2);
+    let root = a.windows.shown();
+    a.run("file.new", json!({})).unwrap();
+    rig.frames(&mut a, 2);
+    let child = a.windows.shown();
+    assert_ne!(child, root);
+    assert!(a.is_capture_pass());
+    assert!(a.enter_window(root));
+    assert!(!a.is_capture_pass());
+    assert!(a.enter_window(child));
+    assert!(a.is_capture_pass());
+    rig.focus(ViewportId::ROOT);
+    rig.frames(&mut a, 2);
+    assert_eq!(a.windows.shown(), root);
+    assert!(a.is_capture_pass());
+    assert!(a.enter_window(child));
+    assert!(!a.is_capture_pass());
+}
+
+#[test]
 fn control_close_targets_the_active_child_and_preserves_the_root_document() {
     let mut rig = Rig::new();
     let mut a = app("Root draft");

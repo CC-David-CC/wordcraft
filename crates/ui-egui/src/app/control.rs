@@ -55,6 +55,9 @@ impl WordApp {
         }
         // The library does not wake the window for a queued capture or an access-tree wait; both
         // need passes to settle (`Captures` leaves the repainting to the app).
+        if channel.captures.any_pending() {
+            ctx.request_repaint_of(self.active_viewport());
+        }
         if channel.waiting() > 0 || channel.captures.any_pending() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
@@ -64,11 +67,18 @@ impl WordApp {
     /// The control channel's UI phase: issues the due screenshots from a pass that drew the
     /// layout. A discarded pass is a layout nobody sees, so it neither counts nor issues.
     pub(crate) fn control_ui(&mut self, ctx: &egui::Context) {
-        if ctx.will_discard() {
+        // Every native window is drawn in turn. A background paint temporarily
+        // installs its document, but is not a switch of the capture target.
+        // Keep the queued document and viewport checks in the capture channel.
+        if ctx.will_discard() || !self.is_capture_pass() {
             return;
         }
         let roots = self.agent_roots();
         confine(roots.as_ref(), || self.control_ui_in(ctx));
+    }
+
+    pub(crate) fn is_capture_pass(&self) -> bool {
+        !self.windows.native() || self.windows.active().is_none_or(|id| id == self.windows.shown())
     }
 
     fn control_ui_in(&mut self, ctx: &egui::Context) {
