@@ -272,3 +272,25 @@ resulting content. Reopening it starts a new editing session.
 WordCraft handles text, selection, formatting, inspection, tables, rendering, supported navigation shortcuts and body hit testing in the linked editor. Use `list_commands` for the available commands. The browser limits batch operations to 32 commands. New registry entries appear automatically. A new operation that needs desktop facilities also needs a browser implementation and validation before it can run. The reviewed manual controls remain available for existing chat and keyboard workflows.
 
 WebOS Files owns browser saves. A new path uses create-only storage. A save to the current path uses the loaded file digest and accepted revision. The host checks the requested path, revision, live grant and intervening input again before writing. On Save As, only the receipt for that exact document and path completes the request. Reconnect to the new target to edit it. When a result is uncertain, inspect the editor and Files before retrying.
+
+### Desktop screenshots with more than one open window
+
+The pinned eframe WGPU renderer drops screenshot callbacks for immediate child
+windows. The small patch in `tools/eframe-immediate-capture.patch` sends each
+pending request to its own window once. The WebOS build needs no renderer patch.
+
+On Linux with the project toolchain and build dependencies installed, set
+`CRAFT_FONTS_DIR` and `CRAFT_I18N_DIR` to the matching resource checkouts.
+From the repository root, run
+
+```bash
+cargo fetch --locked
+tools/build-native-capture --release
+```
+
+The helper verifies the pinned source, applies the patch to a temporary copy
+of Cargo's Git cache, and builds both native binaries offline. Look in
+`target/native-capture/release/` or in `$CARGO_TARGET_DIR/native-capture/release/`.
+Choose a fresh target directory for each build. Verify with two different
+documents open. After activating the second window, compare the active document
+reported by `ui_inspect` with the document visible in `screenshot`.

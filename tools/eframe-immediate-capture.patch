@@ -1,0 +1,23 @@
+diff --git a/crates/eframe/src/native/wgpu_integration.rs b/crates/eframe/src/native/wgpu_integration.rs
+index 42f4a312..12128096 100644
+--- a/crates/eframe/src/native/wgpu_integration.rs
++++ b/crates/eframe/src/native/wgpu_integration.rs
+@@ -1876,2 +1876,13 @@ fn render_immediate_viewport(
+     let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
++    // Each immediate viewport owns its readbacks. Keep these callbacks on
++    // their own surface and consume them exactly once, as for the root.
++    let mut screenshot_commands = Vec::new();
++    viewport.actions_requested.retain(|cmd| match cmd {
++        ActionRequested::Screenshot(callback) => {
++            screenshot_commands.push(callback.clone());
++            false
++        }
++        ActionRequested::PaintWhileHidden => false,
++        _ => true,
++    });
+     painter.paint_and_update_textures(
+@@ -1882,3 +1893,3 @@ fn render_immediate_viewport(
+         pending_delta,
+-        vec![],
++        screenshot_commands,
+         window,

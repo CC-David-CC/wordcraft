@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Build against the reviewed egui pin plus the immediate-viewport fix in an
+# isolated Cargo home. Run cargo fetch --locked first. Never patch the input.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+cache=$(realpath "${CARGO_HOME:-$HOME/.cargo}")
+output=${CARGO_TARGET_DIR:-"$PWD/target"}/native-capture
+if [[ -e "$output" ]]; then
+    echo "Use a new CARGO_TARGET_DIR so an unpatched renderer cannot be reused." >&2
+    exit 1
+fi
+mkdir -p "$output"
+private=$(mktemp -d)
+trap 'rm -rf -- "$private"' EXIT
+export CARGO_HOME="$private" CARGO_TARGET_DIR="$output"
+# Retain the registry cache. Checkouts, Git objects, and build products are private.
+ln -s "$cache/registry" "$private/registry"
+cp -a --reflink=auto "$cache/git" "$private/git"
+dirs=("$private"/git/checkouts/egui-*/c455004)
+[[ ${#dirs[@]} == 1 && $(git -C "${dirs[0]}" rev-parse HEAD) == c4550042e06a4bb43b2c453464b21e247e295dff ]]
+source_file="${dirs[0]}/crates/eframe/src/native/wgpu_integration.rs"
+check_hash() { printf '%s  %s\n' "$1" "$source_file" | sha256sum --check --status; }
+check_hash b6d1c2905ccacd01641baee58212ca82d06b2d4a6d6614b456fadb067180759e
+git -C "${dirs[0]}" apply "$PWD/tools/eframe-immediate-capture.patch"
+patched=16eac09a376899503931b1ed6710b30b66def86bc5532418a875d8136b8fc5df
+check_hash "$patched"
+cargo build --locked --offline -p wordcraft-cli -p wordcraft "$@"
+check_hash "$patched"
+echo "Verified native renderer in $output"
