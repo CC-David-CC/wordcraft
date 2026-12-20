@@ -377,7 +377,9 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     } finally {commandPending--;if(!disposed)changed();}
   }
   function startupFailed(error) {
-    if(disposed)return;phase='failed';loadError=error.message;status.textContent=error.message;clearTimeout(startup);readyReject(error);frame.inert=true;
+    if(disposed || phase!=='loading')return;
+    phase='failed';loadError=error.message;status.textContent=error.message;
+    frame.inert=true;readyReject(error);changed();
   }
   async function initialize() {
     check();if(initializing)throw Error('WordCraft is still opening this document.');if(loaded)throw Error('The document is already open.');
@@ -432,7 +434,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(files.temporary ? 'New temporary document.' : 'New document; not saved to your account.');
         }
       }
-      await api().execute('ui.backstage',{value:false});check();await refresh();loaded=true;phase='ready';frame.inert=false;clearTimeout(startup);changed();readyResolve();
+      await api().execute('ui.backstage',{value:false});check();await refresh();loaded=true;phase='ready';frame.inert=false;changed();readyResolve();
       if(draft||imported)scheduleCheckpoint();
       imported=null;
     }catch(error){if(!disposed){phase='unavailable';loadError=error.message;status.textContent='Could not open '+(resource?.path||'this document')+': '+error.message+' Retry when it is available.';retryButton.textContent='Retry';retryButton.hidden=false;readyReject(error);}throw error;}
@@ -506,7 +508,11 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   function message(event){
     if(disposed||event.origin!==location.origin||event.source!==frame.contentWindow||!event.data||typeof event.data!=='object')return;
     const value=event.data;
-    if(value.type==='wordcraft:ready'&&!nativeReady){editorDocument=frame.contentDocument;nativeReady=true;clearTimeout(startup);void initialize().catch(notify);}
+    if(phase==='failed')return;
+    if(value.type==='wordcraft:ready'&&!nativeReady){
+      editorDocument=frame.contentDocument;nativeReady=true;
+      void initialize().catch(error=>{if(phase==='loading')startupFailed(error);else notify(error);});
+    }
     if(value.type==='wordcraft:save')void save(value);
     if(value.type==='wordcraft:document-state'){try{applyState(value);}catch(error){notify(error);}}
     if(value.type==='wordcraft:document-request'){
@@ -516,10 +522,15 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         if(value.document!==currentDocument||!decimal(value.revision))throw Error('Native document request is stale.');
         await hostAction(value.command,structuredClone(value.params||{}));})().catch(notify);
     }
-    if(value.type==='wordcraft:failed')startupFailed(Error(String(value.error||'WordCraft failed to start.')));
+    if(value.type==='wordcraft:failed'&&!nativeReady)startupFailed(Error(String(value.error||'WordCraft failed to start.')));
   }
   window.addEventListener('message',message,{signal:abort.signal});
-  const startup=setTimeout(()=>{if(phase==='loading'&&!disposed)startupFailed(Error('WordCraft startup timed out.'));},120000);
+  // A slow download is still a valid launch. Wait for the same frame's
+  // native handshake, a reported load failure, or cancellation by the host.
+  function frameFailed() {
+    if(!nativeReady)startupFailed(Error('WordCraft could not load. Close this window and try again.'));
+  }
+  frame.addEventListener('error',frameFailed,{signal:abort.signal});
   retryButton.addEventListener('click',()=>void initialize().catch(notify),{signal:abort.signal});
   const persist=()=>{if(!disposed&&loaded)void checkpoint().catch(()=>{});};
   const visibility=()=>{if(document.hidden)persist();};document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',persist);
@@ -530,6 +541,12 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   frame.addEventListener('load',()=>{
     inputGeneration++;lastCanvasPointer=null;composing=false;
     const doc=frame.contentDocument;
+    if(!nativeReady && phase==='loading'){
+      if(!doc){frameFailed();return;}
+      const failed=()=>{if(frame.contentDocument===doc)frameFailed();};
+      frame.contentWindow.addEventListener('error',failed,{signal:abort.signal});
+      frame.contentWindow.addEventListener('unhandledrejection',failed,{signal:abort.signal});
+    }
     for(const event of ['pointerdown','pointerup','pointercancel','keydown','beforeinput','input','compositionstart','compositionend','paste','cut','drop']){
       doc?.addEventListener(event,e=>{
         inputGeneration++;
@@ -599,7 +616,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     return true;
   }
   function dispose(){
-    if(disposed)return;disposed=true;phase='disposed';parentSignal?.removeEventListener('abort',dispose);clearTimeout(startup);clearTimeout(timer);abort.abort();recovery?.close();
+    if(disposed)return;disposed=true;phase='disposed';parentSignal?.removeEventListener('abort',dispose);clearTimeout(timer);abort.abort();recovery?.close();
     messageTitles.disconnect();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',persist);listeners.clear();bindingListeners.clear();
     readyReject(new DOMException('Editor view closed.','AbortError'));for(const done of completions.values())done.reject(new DOMException('Editor view closed; verify any pending save before retrying.','AbortError'));
     frame.src='about:blank';frame.remove();element.remove();bindings.clear();

@@ -20,7 +20,7 @@ class Element extends EventTarget {
   get lastElementChild() { return this.children.at(-1); }
 }
 
-async function fixture({storage, registerChatEditor, inspectFrame, schedule = setTimeout, applySave = fn => fn(), recover, temporary = false, authorize: policy, dirty = false, write, read, list, hostResult, snapshot, inspectDocument, selection, canvas, profileId = '', allowFailure = false, activateFile, openFile, newDocument, recovery = null, resource = null} = {}) {
+async function fixture({manualStart=false, signal, storage, registerChatEditor, inspectFrame, schedule = setTimeout, applySave = fn => fn(), recover, temporary = false, authorize: policy, dirty = false, write, read, list, hostResult, snapshot, inspectDocument, selection, canvas, profileId = '', allowFailure = false, activateFile, openFile, newDocument, recovery = null, resource = null} = {}) {
   const origin = 'https://example.test', authority = Object.freeze({}), window = new EventTarget();
   const calls = [], writes = [], decisions = [], replies = [], body = new Element();
   let frame, saveId = 0, stateDirty = dirty, pendingSaves = 0, stateRevision = dirty ? 1 : 0;
@@ -29,9 +29,9 @@ async function fixture({storage, registerChatEditor, inspectFrame, schedule = se
     documents: [{id: 1, dirty: stateDirty}], documentStates: [{id: 1, revision: stateDirty ? 1 : 0}], unsavedDocuments: stateDirty ? [1] : [],
     hostDocumentVersion: 1, hostOwnsDocuments: true,
     hostDocumentState: {active:'1', documents:[{id:'1',revision:String(stateRevision),dirty:stateDirty,pendingSaves}]}});
-  const emit = data => {
+  const emit = (data, from = frame.contentWindow, site = origin) => {
     const event = new Event('message');
-    Object.defineProperties(event, {origin: {value: origin}, source: {value: frame.contentWindow}, data: {value: data}});
+    Object.defineProperties(event, {origin: {value: site}, source: {value: from}, data: {value: data}});
     window.dispatchEvent(event);
   };
   const engine = {
@@ -70,8 +70,8 @@ async function fixture({storage, registerChatEditor, inspectFrame, schedule = se
   };
   const document = Object.assign(new EventTarget(), {body, createElement(tag) {
     const node = new Element();node.tagName=tag;
-    if (tag === 'iframe') { frame = node; if(registerChatEditor) node.contentDocument = new Element(); node.contentWindow = {wordcraft: engine, focus() {},
-      postMessage(data) { replies.push(data);if (['wordcraft:saved','wordcraft:save-result'].includes(data.type)) {applySave(()=>{stateDirty = stateRevision!==(serialized.get(data.id)??stateRevision);pendingSaves=0;});}if(data.type==='wordcraft:save-failed')pendingSaves=0; }}; }
+    if (tag === 'iframe') { frame = node; if(registerChatEditor) node.contentDocument = new Element(); node.contentWindow = Object.assign(new EventTarget(), {wordcraft: engine, focus() {},
+      postMessage(data) { replies.push(data);if (['wordcraft:saved','wordcraft:save-result'].includes(data.type)) {applySave(()=>{stateDirty = stateRevision!==(serialized.get(data.id)??stateRevision);pendingSaves=0;});}if(data.type==='wordcraft:save-failed')pendingSaves=0; }}); }
     return node;
   }});
   const context = vm.createContext({document, window, location: {href: origin + '/', origin},
@@ -87,9 +87,10 @@ async function fixture({storage, registerChatEditor, inspectFrame, schedule = se
   });
   await module.evaluate();
   const view = module.namespace.mount({instanceId: 'view-1', sessionId: 'session-1', url: '/editor', authority,
-    resource,recovery,activateFile,openFile,newDocument,profileId,registerChatEditor,
+    signal,resource,recovery,activateFile,openFile,newDocument,profileId,registerChatEditor,
     files: storage ?? {temporary, check() {},async list(path){return list?list(path):{entries:[]};},async mkdir(){},async read(path){return read?read(path):{sha256:resource?.sha256||'b'.repeat(64),data:new Uint8Array([1])};},async version(){return {sha256:'b'.repeat(64)};},async write(path, bytes, previous) { writes.push({path, bytes, previous}); return write ? write(path,bytes,previous) : {sha256: 'a'.repeat(64)}; }},
     authorize: async (candidate, request) => { decisions.push({candidate, request: structuredClone(request)}); return policy ? policy(candidate, request, authority) : candidate === authority; }});
+  if (manualStart) return {view, frame, emit, calls, writes};
   emit({type: 'wordcraft:ready'});
   if (recover) {
     await new Promise(resolve => setImmediate(resolve));
@@ -826,4 +827,138 @@ test('a dirty state update does not replace a pending save or its failure',async
     f.nativeEdit(dirty);
     assert.equal(status.textContent,'Save conflict. Use Save As.');
   }
+});
+
+async function opening(t, options = {}) {
+  const timers = [], editors = [];
+  const f = await fixture({
+    manualStart: true,
+    schedule(callback, delay) { timers.push({callback, delay}); },
+    registerChatEditor: editor => editors.push(editor),
+    selection() {
+      const pos = {story:'body', path:[0], off:0};
+      return {anchor:pos, focus:pos, text:''};
+    },
+    ...options
+  });
+  t.after(() => f.view.dispose());
+  assert.equal(editors.length, 1);
+  const state = {settled:false};
+  f.view.ready.then(() => { state.settled = true; }, () => { state.settled = true; });
+  return {...f, timers, editor:editors[0], state};
+}
+
+test('a slow native load waits for the same document and initializes only once', {timeout:2000}, async t => {
+  const f = await opening(t);
+  const current = f.frame.contentWindow;
+  f.emit({type:'wordcraft:ready'}, {});
+  f.emit({type:'wordcraft:failed'}, current, 'https://untrusted.invalid');
+  // Exhaust every scheduled startup callback, including the old two-minute deadline.
+  for (const {callback} of f.timers.splice(0)) callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.settled, false);
+  assert.equal((await f.view.inspect()).phase, 'loading');
+  assert.equal(await f.editor.capture(), null);
+  assert.equal(f.calls.length, 0);
+  f.emit({type:'wordcraft:ready'});
+  f.emit({type:'wordcraft:ready'});
+  await f.view.ready;
+  assert.equal(f.frame.contentWindow, current);
+  assert.equal((await f.view.inspect()).phase, 'ready');
+  assert.equal(f.calls.filter(c => c.args?.command === 'file.new').length, 1);
+  assert.equal((await f.editor.capture()).resourceId, 'draft:1');
+});
+
+test('native and frame startup errors reject and a late ready cannot start the editor', {timeout:2000}, async t => {
+  for (const source of ['native', 'iframe', 'error', 'unhandledrejection']) {
+    const f = await opening(t);
+    if (source === 'native') f.emit({type:'wordcraft:failed', error:'Native engine failed.'});
+    else if (source === 'iframe') f.frame.dispatchEvent(new Event('error'));
+    else {
+      f.frame.dispatchEvent(new Event('load'));
+      f.frame.contentWindow.dispatchEvent(new Event(source));
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.settled, true, source);
+    await assert.rejects(f.view.ready, source === 'native' ? /Native engine failed/ : /WordCraft/);
+    f.emit({type:'wordcraft:ready'});
+    await new Promise(resolve => setImmediate(resolve));
+    const state = await f.view.inspect();
+    assert.equal(state.phase, 'failed');
+    assert.equal(state.loaded, false);
+    assert.equal(await f.editor.capture(), null);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('closing or cancelling a pending startup prevents late editor activity', {timeout:2000}, async t => {
+  for (const how of ['close', 'cancel', 'during-inspect']) {
+    const gate = Promise.withResolvers(), controller = new AbortController();
+    const f = await opening(t, {signal:controller.signal, inspectFrame:() => gate.promise});
+    if (how === 'during-inspect') f.emit({type:'wordcraft:ready'});
+    if (how === 'close') f.view.dispose();
+    else controller.abort();
+    await assert.rejects(f.view.ready, {name:'AbortError'});
+    gate.resolve();
+    f.emit({type:'wordcraft:ready'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.view.inspect()).phase, 'disposed');
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('Later leaves no writer for the original request and manual draft recovery still works', {timeout:2000}, async t => {
+  const f = await opening(t, {recovery:{
+    async load() { return {path:null, snapshot:{version:1, data:'synthetic'}}; },
+    async write() {}, close() {}
+  }});
+  const choose = label => f.view.element.lastElementChild.lastElementChild.children
+    .find(button => button.textContent === label).dispatchEvent(new Event('click'));
+  f.emit({type:'wordcraft:ready'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.settled, false);
+  choose('Later');
+  await f.view.ready;
+  assert.equal((await f.view.inspect()).phase, 'recovery');
+  assert.equal(f.view.fileBinding.snapshot().loaded, false);
+  assert.equal(await f.editor.capture(), null);
+  assert.equal(f.calls.length, 0);
+  const retry = f.view.retry();
+  await new Promise(resolve => setImmediate(resolve));
+  choose('Recover draft');
+  await retry;
+  assert.equal((await f.view.inspect()).phase, 'ready');
+  assert.equal(f.calls.filter(c => c.args?.command === 'document.restoreSnapshot').length, 1);
+  assert.equal((await f.editor.capture()).resourceId, 'draft:1');
+});
+
+test('startup listeners ignore obsolete frames and cannot invalidate a loaded document', {timeout:2000}, async t => {
+  const f = await opening(t);
+  f.frame.dispatchEvent(new Event('load'));
+  f.frame.contentDocument = new Element();
+  f.frame.contentWindow.dispatchEvent(new Event('error'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.settled, false);
+  f.frame.dispatchEvent(new Event('load'));
+  f.emit({type:'wordcraft:ready'});
+  await f.view.ready;
+  f.frame.dispatchEvent(new Event('error'));
+  f.frame.contentWindow.dispatchEvent(new Event('unhandledrejection'));
+  assert.equal((await f.view.inspect()).phase, 'ready');
+  assert.equal((await f.editor.capture()).resourceId, 'draft:1');
+});
+
+test('an invalidated file context at the native handshake ends the original request', {timeout:2000}, async t => {
+  let valid = true;
+  const f = await opening(t, {storage:{check() { if (!valid) throw Error('The file context closed.'); }}});
+  valid = false;
+  f.emit({type:'wordcraft:ready'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.settled, true);
+  await assert.rejects(f.view.ready, /file context closed/);
+  assert.equal(f.view.fileBinding.snapshot().loaded, false);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.writes.length, 0);
 });
