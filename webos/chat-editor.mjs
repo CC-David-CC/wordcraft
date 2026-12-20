@@ -371,10 +371,10 @@ export function createChatEditor({frame, state, authorize, nativeCommand, releas
     Object.defineProperty(win,'__webosWordWriter',{value:gate,configurable:true});
     signal.addEventListener('abort',close,{once:true});
 
-    async function issue(action,args,check) {
+    async function issue(action,args,check,readRevision) {
       check();
       const generation = ready().generation;
-      const instruction = JSON.stringify({owner,nonce:crypto.randomUUID(),doc:first.documentId,revision,action,args});
+      const instruction = JSON.stringify({owner,nonce:crypto.randomUUID(),doc:first.documentId,revision:readRevision??revision,action,args});
       const p = {instruction,check,generation,until:performance.now()+8000,admitted:false};
       permit = p;
       let response;
@@ -388,7 +388,9 @@ export function createChatEditor({frame, state, authorize, nativeCommand, releas
       } finally { permit = null; }
       check();
       if (!p.admitted || !live() || typeof response?.revision !== 'string' || !/^\d+$/.test(response.revision)) throw unconfirmed();
-      revision = response.revision;
+      // A refusal cannot authorize the next edit. Keep the previously
+      // reviewed revision until a fresh read has actually returned its data.
+      if (!response.changed && readRevision===undefined) revision = response.revision;
       selected = response.selected === true;
       return response;
     }
@@ -402,8 +404,11 @@ export function createChatEditor({frame, state, authorize, nativeCommand, releas
       const text=value=>({content:[{type:'text',text:JSON.stringify(value)}],isError:false});
       const refused=message=>({content:[{type:'text',text:message}],isError:true});
       const observed=await issue('check',{},check);
-      if (observed.changed) return {status:'document-changed',applied:false};
-      const here=ready(), doc=Number(first.documentId);
+      const changed = {status:'document-changed',applied:false};
+      // 'check' resets the agent selection on a human edit. Only these two
+      // direct reads may use that observation, never a batch or execute.
+      if (observed.changed && name!=='get_text' && name!=='inspect_document') return changed;
+      const here={...ready()}, doc=Number(first.documentId);
       if (args.doc!==undefined && args.doc!==doc) throw badInput();
       const unchanged=()=>{
         check();
@@ -450,11 +455,23 @@ export function createChatEditor({frame, state, authorize, nativeCommand, releas
       const bounded={name,arguments:args};
       if (new TextEncoder().encode(JSON.stringify(bounded)).byteLength>30000) throw badInput();
       if (name==='batch' && (!Array.isArray(args.commands)||!args.commands.length||args.commands.length>32)) throw badInput();
-      const response=await issue('mcp',bounded,check);
-      if (response.changed) return {status:'document-changed',applied:false};
+      const response=await issue('mcp',bounded,check,observed.changed?observed.revision:undefined);
+      if (response.changed) return changed;
       if (!Array.isArray(response.data?.content)) throw unconfirmed();
       await refresh();
       check();
+      if (observed.changed) {
+        // Do not adopt the cursor or text if the user edited again while
+        // this single read was running. There is no retry.
+        const now=ready(), result={...response.data,refreshed:true};
+        // A response Desktop would truncate cannot count as a reviewed read.
+        if (now.generation!==here.generation || now.revision!==observed.revision ||
+            response.revision!==observed.revision || result.isError!==false || selected ||
+            !result.content.length || !result.content.every(p=>p?.type==='text'&&typeof p.text==='string') ||
+            JSON.stringify(result).length>65536) return changed;
+        revision=response.revision;
+        return result;
+      }
       return response.data;
     }
 

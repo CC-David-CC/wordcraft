@@ -23,15 +23,20 @@ async function fixture() {
     assert.equal(gate(owner,instruction),false);
     assert.equal(frame.inert,false);
     const changed=action!=='begin' && revision!==String(rev);
-    if (changed&&action!=='read-body') return {changed,revision:String(rev)};
+    if (changed&&action!=='read-body') {
+      // The native check resets only the agent selection on a revision change.
+      info.selected=false;
+      return {changed,revision:String(rev)};
+    }
     if (action==='insert') { value+=args.text; rev++; }
     if (action==='mcp') {
       info.last=structuredClone(args);
+      if(args.name==='select_text') info.selected=true;
       if (args.name==='type_text') {value+=args.arguments.text;rev++;}
     }
     const data=action==='mcp'?{content:[{type:'text',text:value}],isError:false}:{text:value};
-    const result={revision:String(rev),data,refreshed:changed};
-    if (info.commit) await info.commit(action);
+    const result={revision:String(rev),data,refreshed:changed,selected:info.selected};
+    if (info.commit) await info.commit(action,result);
     return result;
   }
   const native=createChatEditor({frame,state:()=>state,refresh:async()=>{},
@@ -127,3 +132,127 @@ test('MCP save stays in account DOCX scope and requires the native completion',a
   assert.equal(result.savedPath,f.saved.path);
   f.session.abort();
 });
+
+for (const name of ['get_text','inspect_document']) {
+  test(name+' reads a pre-existing human change once with the new revision and no old selection',async()=>{
+    const f=await fixture();
+    await f.mcp('select_text',{text:'Original'});
+    assert.equal(f.selected,true);
+    f.change('3 orders\nHuman note');
+    const read=await f.mcp(name);
+    assert.equal(read.isError,false);
+    assert.equal(read.refreshed,true);
+    assert.equal(read.content[0].text,'3 orders\nHuman note');
+    assert.equal(f.selected,false);
+    assert.deepEqual(f.actions,['begin','check','mcp','check','mcp']);
+    const fresh=await f.mcp(name);
+    assert.equal(fresh.refreshed,undefined);
+    assert.equal(fresh.content[0].text,'3 orders\nHuman note');
+    assert.equal(f.saved,undefined);
+  });
+
+  test(name+' never repeats a command after a second edit, cancellation or target loss',async()=>{
+    for (const other of ['input','revision','stop','account','document']) {
+      const f=await fixture();
+      f.change('First');
+      f.before=action=>{
+        if(action!=='mcp')return;
+        if(other==='input')f.change('Second');
+        if(other==='revision'){f.change('Second');f.state.generation--;}
+        if(other==='stop')f.session.abort();
+        if(other==='account')f.valid=false;
+        if(other==='document')f.state.documentId='2';
+      };
+      const read=await f.mcp(name).catch(()=>null);
+      assert.deepEqual(f.actions,['begin','check','mcp']);
+      assert.equal(read?.content,undefined);
+      assert.equal(read?.refreshed,undefined);
+      assert.equal(f.last,undefined);
+      assert.equal(f.saved,undefined);
+    }
+  });
+}
+
+test('a prior human edit still blocks selections, writes, history, batches, saves and other tools',async()=>{
+  for (const name of ['type_text','select_text','execute','batch','save_document','ui_inspect',
+                      'undo_human_edit','click','press_key','render_page']) {
+    const f=await fixture();
+    f.change('Human');
+    const answer=await f.mcp(name,{text:'stale',path:'/workspace/Documents/Other.docx'});
+    assert.deepEqual(answer,{status:'document-changed',applied:false},name);
+    assert.deepEqual(f.actions,['begin','check']);
+    assert.equal(f.saved,undefined);
+    assert.equal(f.body(),'Human');
+  }
+});
+
+const mixed={commands:[{command:'document.text'},{command:'text.insert',params:{text:'Stale'}}]};
+
+test('neither a refused edit nor a mixed batch acknowledges a human revision', async()=>{
+  const f=await fixture();
+  f.change('Human note');
+  for (const [name,args] of [['batch',mixed],['select_text',{text:'Human'}],['execute',{command:'edit.undo'}],
+                              ['undo_human_edit',{editId:'1'}],['type_text',{text:'Stale'}],['save_document',{}]]) {
+    const answer=await f.mcp(name,args);
+    assert.deepEqual(answer,{status:'document-changed',applied:false});
+  }
+  assert.equal(f.actions.filter(x=>x==='mcp').length,0);
+  assert.equal(f.body(),'Human note');
+  assert.equal(f.saved,undefined);
+  assert.equal((await f.mcp('get_text')).refreshed,true);
+  assert.equal((await f.mcp('select_text',{text:'Human'})).isError,false);
+  assert.equal(f.selected,true);
+  assert.equal((await f.mcp('inspect_document')).isError,false);
+  assert.equal(f.selected,true);
+});
+
+for (const name of ['get_text','inspect_document']) {
+  test(name+' cannot release a stale write after a partial or superseded read',async()=>{
+    for (const mode of ['input','revision','error','empty','malformed','oversize','wrong-revision','old-selection']) {
+      const f=await fixture();
+      f.change('First');
+      f.commit=(action,r)=>{
+        if(action!=='mcp')return;
+        if(mode==='input')f.state.generation++;
+        if(mode==='revision'){f.change('Second');f.state.generation--;}
+        if(mode==='error')r.data.isError=true;
+        if(mode==='empty')r.data.content=[];
+        if(mode==='malformed')r.data.content=[{type:'text'}];
+        if(mode==='oversize')r.data.content[0].text='x'.repeat(65536);
+        if(mode==='wrong-revision')r.revision='99';
+        if(mode==='old-selection')r.selected=true;
+      };
+      const read=await f.mcp(name);
+      assert.equal(read.applied,false,mode);
+      assert.equal(read.content,undefined,mode);
+      assert.equal(read.refreshed,undefined,mode);
+      f.commit=null;
+      assert.equal((await f.mcp('batch',mixed)).applied,false,mode);
+      assert.equal((await f.mcp('type_text',{text:'Stale'})).applied,false,mode);
+      assert.equal(f.actions.filter(x=>x==='mcp').length,1,mode);
+      assert.equal(f.body(),mode==='revision'?'Second':'First');
+      assert.equal((await f.mcp(name)).refreshed,true,mode);
+    }
+  });
+
+  test(name+' exposes no data after cancellation, owner loss or replacement at commit',async()=>{
+    for (const mode of ['stop','owner','resource','document','session','instance']) {
+      const f=await fixture();
+      f.change('First');
+      f.commit=action=>{
+        if(action!=='mcp')return;
+        if(mode==='stop')f.session.abort();
+        if(mode==='owner')f.valid=false;
+        if(mode==='resource')f.state.resourceId='Documents/Another.docx';
+        if(mode==='document')f.state.documentId='2';
+        if(mode==='session')f.state.sessionId='other';
+        if(mode==='instance')f.state.instanceId='other';
+      };
+      const read=await f.mcp(name).catch(()=>null);
+      assert.equal(read?.content,undefined,mode);
+      assert.equal(read?.refreshed,undefined,mode);
+      assert.deepEqual(f.actions,['begin','check','mcp']);
+      assert.equal(f.body(),'First');
+    }
+  });
+}
