@@ -133,6 +133,8 @@ The honest picture, area by area, is in [ROADMAP.md](ROADMAP.md), the
 
 ## Quick start
 
+[Edit a DOCX together in WebOS with browser QCodex 0.179](docs/browser-qcodex-179.md)
+
 ```sh
 git clone https://github.com/storytold/wordcraft
 cd wordcraft
