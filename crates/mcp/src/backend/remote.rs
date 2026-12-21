@@ -3,10 +3,11 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
+use std::time::Instant;
 
 use craft::automation::args::{EnvNames, FlagNames};
 use craft::automation::client::{ConnectError, ControlClient};
-use craft::automation::security::client_token;
+use craft::automation::security::{IO_TIMEOUT, client_token};
 use serde_json::Value;
 
 use crate::backend::Backend;
@@ -130,7 +131,7 @@ enum Connect {
 /// A running WordCraft app, reached through its loopback control port.
 pub struct Remote {
     addr: String,
-    client: Option<ControlClient>,
+    client: Option<(ControlClient, Instant)>,
     /// Whether a connection ever succeeded (`lazy` starts without one; the app may open later).
     connected: bool,
     /// The connection leads to the app's 127.0.0.1: the control token may be sent.
@@ -200,7 +201,7 @@ impl Remote {
             }
             match self.authenticate(sa) {
                 Ok(client) => {
-                    self.client = Some(client);
+                    self.client = Some((client, Instant::now()));
                     self.connected = true;
                     return Ok(());
                 }
@@ -252,15 +253,19 @@ impl Remote {
     fn exchange(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         let mut replayed = false;
         loop {
-            if self.client.is_none() {
+            // A model turn may outlast the server's idle timeout. Renew before writing so
+            // a stale socket cannot make the outcome of an edit ambiguous. Keep a margin
+            // for scheduling delays. Never replay a mutation if a sent request fails.
+            if self.client.as_ref().is_none_or(|(_, sent)| sent.elapsed() >= IO_TIMEOUT / 2) {
                 self.reconnect().map_err(|c| self.connect_error(c, !self.connected))?;
             }
             if !self.send_key {
                 return Err(not_app_address(&self.addr));
             }
-            let Some(client) = self.client.as_mut() else {
+            let Some((client, sent)) = self.client.as_mut() else {
                 return Err(format!("WordCraft app at {} is not connected", self.addr));
             };
+            *sent = Instant::now();
             match client.call(method, params.clone()) {
                 Ok(v) => return Ok(v),
                 // An error reply: the connection is intact and the app answered.
@@ -587,6 +592,19 @@ mod tests {
             }
             assert!(is_read_only(method, &json!({})), "no path means PNG in the reply");
         }
+    }
+
+    #[test]
+    fn an_idle_channel_is_renewed_before_an_edit_and_a_fresh_one_is_reused() {
+        let app = fake_app(|_| true, |_| ok(1));
+        let mut r = Remote::connect_with(&format!("127.0.0.1:{}", app.port), fixed_token(tok('1'))).unwrap();
+        r.call("document.inspect", json!({})).unwrap();
+        assert_eq!(app.tokens.try_iter().count(), 1);
+        r.client.as_mut().unwrap().1 -= IO_TIMEOUT;
+        r.call("engine.execute", json!({"command": "file.new"})).unwrap();
+        r.call("document.inspect", json!({})).unwrap();
+        assert_eq!(app.tokens.try_iter().count(), 1);
+        assert_eq!(app.seen.try_iter().filter(|r| r["method"] == "engine.execute").count(), 1);
     }
 
     #[test]

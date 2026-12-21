@@ -1,6 +1,28 @@
 # Edit a DOCX together in WordCraft
 
-**20 December 2026 · Live on [ksu.codes](https://ksu.codes/) · Browser QCodex 0.179.0 · Viewer `e0108600`**
+**21 December 2026 · Browser QCodex 0.179.0 · [ksu.codes](https://ksu.codes/)**
+
+Viewer `44d8252d` offered 20 functions under `mcp__wordcraft`. The five-editor profile
+offered 236 app functions across eight namespaces. Its terminal tools are counted separately.
+The signed checks used Qwen4 on R730 and disposable files. Costs describe individual runs.
+
+A signed goal created a DOCX with a bold title and separate paragraphs.
+A fresh browser signed in again and reopened the saved document. This run used 15 model
+requests including the title and settled at 15,707 CC. The earlier joint edit below
+checked independent cursor movement and undo.
+
+## Linux desktop with QCodex
+
+The native server listed **20 tools**. A visible Linux window received the text edit and saved a DOCX.
+Install matching `wordcraft` and `wordcraft-cli` binaries and configure the `wordcraft` MCP
+server in your QCodex profile. Use `wordcraft-cli mcp --when-closed launch` as the command
+in a graphical session. Set `--automation-read-root` and `--automation-write-root` to a dedicated project directory.
+See the [native MCP guide](mcp.md) for file access and connection options.
+
+The check left the window idle for 34 seconds before continuing. The connection refresh happens before a command. An uncertain edit is never replayed automatically.
+The controlled window skips the startup update prompt. Manual update checks remain available.
+The desktop tests used the native QCodex app server with scripted calls. They do not establish
+that a model will select every listed tool.
 
 ## Try a small change
 
@@ -39,7 +61,7 @@ the document open. After **Save As**, reconnect to the new file.
 
 The signed profile offered **20** functions under
 [`mcp__wordcraft`](https://github.com/CC-David-CC/webos-qcodex/blob/de18716d6ec49d66dcc00c91184d7ac40e89d58c1914970efd3f06015f979597/server/wordcraft_catalog.py),
-part of **28** live app functions. The wider 274-function catalog was a separate source review.
+part of **28** app functions on viewer `e0108600`. The wider 274-function catalog was a separate source review.
 
 The live edit used `list_documents`, `get_text`, `select_text`, `type_text`, `inspect_document`,
 `save_document` and `get_text` again. The full save name is `mcp__wordcraft__save_document`. A
