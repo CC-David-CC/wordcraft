@@ -577,6 +577,8 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
                 | "text.insert"
                 | "text.newParagraph"
                 | "edit.pasteText"
+                | "para.style"
+                | "format.state"
                 | "format.set"
                 | "format.bold"
                 | "format.italic"

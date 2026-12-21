@@ -164,6 +164,8 @@ fn supported(id: &str) -> bool {
             | "format.bold"
             | "format.italic"
             | "format.underline"
+            | "para.style"
+            | "format.state"
             | "format.set"
             | "edit.undoHuman"
             | "edit.undo"
@@ -178,7 +180,7 @@ impl LinkedDocument<'_> {
             return Err("Command unavailable on the linked WordCraft cursor. Use list_commands.".into());
         }
         let selected = !self.writer.selection.is_collapsed();
-        if id.starts_with("format.") && !selected {
+        if id.starts_with("format.") && id != "format.state" && !selected {
             return Err("Select the text to format on the agent cursor first.".into());
         }
         match id {

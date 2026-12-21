@@ -252,3 +252,43 @@ fn agent_selection_never_replaces_the_typists_caret() {
     assert!(send(&mut app, "text.insert", json!({"text":"Agent."})));
     assert_eq!(app.session.doc.plain_text(wordcraft_doc::StoryRef::Body), "First line. Human.\nAgent.");
 }
+
+#[test]
+fn agent_formatting_follows_the_selected_paragraph_and_rejects_a_stale_target() {
+    let dir = Folder::new("format");
+    let ctx = crate::test_harness::context();
+    let mut app = linked(&dir, AgentSwitch::fixed(true, true));
+    let send = |app: &mut WordApp, command: &str, params: serde_json::Value| {
+        let (request, _reply) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+        let Reply::Done(result) = control::handle_agent(app, &ctx, &request) else { panic!("expected a synchronous reply") };
+        result
+    };
+    app.session.run("edit.pasteText", &json!({"text":"Title\nPlain body"})).unwrap();
+    let human = app.session.sel.clone();
+    assert_eq!(send(&mut app, "select.text", json!({"text":"Title"}))["ok"], true);
+    assert_eq!(send(&mut app, "para.style", json!({"style":"Heading 1"}))["ok"], true);
+    assert_eq!(send(&mut app, "format.bold", json!({"value":true}))["ok"], true);
+    let heading = send(&mut app, "format.state", json!({}));
+    assert_eq!(heading["result"]["bold"], true);
+    assert_eq!(heading["result"]["style"], "Heading1");
+    assert_eq!(app.session.sel, human);
+    let body = app.session.run("format.state", &json!({})).unwrap();
+    assert_eq!(body["bold"], false);
+    assert_ne!(body["style"], "Heading1");
+    assert_eq!(send(&mut app, "select.text", json!({"text":"Plain body"}))["ok"], true);
+    let plain = send(&mut app, "format.state", json!({}));
+    assert_eq!(plain["result"]["bold"], false);
+    assert_eq!(plain["result"]["style"], body["style"]);
+    assert_eq!(app.session.sel, human);
+
+    app.session.run("text.insert", &json!({"text":"!"})).unwrap();
+    let after = app.session.sel.clone();
+    let rev = app.session.rev();
+    assert_eq!(send(&mut app, "format.state", json!({}))["ok"], false);
+    assert_eq!(send(&mut app, "para.style", json!({"style":"Heading 1"}))["ok"], false);
+    assert_eq!(app.session.sel, after);
+    assert_eq!(app.session.rev(), rev);
+    assert_eq!(send(&mut app, "select.text", json!({"text":"Title"}))["ok"], true);
+    assert_eq!(send(&mut app, "format.state", json!({}))["result"]["bold"], true);
+    assert_eq!(app.session.sel, after);
+}

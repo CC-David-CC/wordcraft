@@ -245,3 +245,38 @@ fn cancelling_a_shared_gesture_keeps_agent_edits_and_earlier_human_history() {
     assert_eq!(s.run("document.text", &json!({})).unwrap()["text"], "First");
     assert_eq!(s.history_author(false), Some(false));
 }
+
+#[test]
+fn agent_formatting_matches_the_linked_selection_without_taking_the_human_cursor() {
+    let (mut w, mut s) = start("Title\nPlain body");
+    let human = s.sel.clone();
+    let state = |w: &mut Writer, s: &mut Session| {
+        let v = call(w, s, "execute", json!({"command":"format.state"}));
+        assert_eq!(v["data"]["isError"], false, "{v}");
+        serde_json::from_str::<Value>(v["data"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(state(&mut w, &mut s)["bold"], false);
+    assert_eq!(call(&mut w, &mut s, "select_text", json!({"text":"Title"}))["selected"], true);
+    for (cmd, params) in [("para.style", json!({"style":"Heading 1"})), ("format.bold", json!({"value":true}))] {
+        let v = call(&mut w, &mut s, "execute", json!({"command":cmd,"params":params}));
+        assert_eq!(v["data"]["isError"], false, "{v}");
+        assert_eq!(s.sel, human);
+    }
+    let title = state(&mut w, &mut s);
+    assert_eq!(title["bold"], true);
+    assert_eq!(title["style"], "Heading1");
+    let body = s.run("format.state", &json!({})).unwrap();
+    assert_eq!(body["bold"], false);
+    assert_ne!(body["style"], "Heading1");
+    assert_eq!(call(&mut w, &mut s, "select_text", json!({"text":"Plain body"}))["selected"], true);
+    assert_eq!(state(&mut w, &mut s)["bold"], false);
+    assert_eq!(s.sel, human);
+    s.run("text.insert", &json!({"text":"!"})).unwrap();
+    let mine = s.sel.clone();
+    let rev = s.rev();
+    let reply = call(&mut w, &mut s, "execute", json!({"command":"para.style","params":{"style":"Heading 1"}}));
+    assert_eq!(reply["changed"], true);
+    assert_eq!(s.rev(), rev);
+    assert_eq!(s.sel, mine);
+    assert_eq!(state(&mut w, &mut s)["bold"], false);
+}
