@@ -2,6 +2,51 @@
 
 **21 December 2026 · Browser QCodex 0.179.0 · [ksu.codes](https://ksu.codes/)**
 
+Viewer `91fb2f8d9600` on [ksu.codes](https://ksu.codes/) uses the [WordCraft selection
+fix](https://github.com/CC-David-CC/wordcraft/tree/f55f762561cdc9efe24d5d7d2dcd27eff6d5cbf7).
+The [WebOS source](https://github.com/CC-David-CC/WebOS/commit/c3b35415d26e7ba35bc918e69b18cafed5cfe88b)
+pins that engine. Browser QCodex and native Linux QCodex both listed 20 WordCraft tools.
+The browser uses its own adapter to call the editor. The desktop uses the CLI.
+
+To check a selection, call `mcp__wordcraft__select_text`, then `mcp__wordcraft__execute`
+with `{"command":"format.state","params":{}}`. The result follows the agent’s selection.
+Repeat for a body paragraph to check that the heading style hasn’t carried over.
+
+In a signed test, Qwen4 on R730 created and saved a DOCX. After opening the copy,
+the agent saw `Heading1` with bold enabled on the title and `Normal` with bold disabled
+on the last paragraph. Two fresh browser sessions reopened byte-identical copies at no
+additional model cost. Both python-docx and LibreOffice confirmed the saved text and
+emphasis. The goal took 1,029.67 seconds and 21 requests including the chat title,
+totaling 57,341 CC.
+
+The file passed. The request to use only WordCraft tools did not. Along with 17 WordCraft
+calls, QCodex used `mcp__files__open_document` and ran two read-only terminal checks.
+A prompt alone does not restrict which tools the model can call.
+
+## Linux desktop with QCodex
+
+Use matching `wordcraft` and `wordcraft-cli` binaries side by side. The tested profile
+registered `wordcraft-cli` as the `wordcraft` MCP server and passed `mcp --when-closed launch`.
+Its `--automation-read-root` and `--automation-write-root` arguments matched the app’s
+agent folder. Check `mcp__wordcraft__agent_folders` before writing. See the
+[native MCP guide](mcp.md).
+
+On 21 December 2026 we tested native QCodex 0.179.0 with Qwen4 on R730 in an isolated
+Linux profile. The model used only WordCraft tools. The app window stayed open after the turn.
+The window appeared after 94.96 seconds and the task took 316.19 seconds, including
+generation and the final reply. These are measurements of one test. See the [tested source](https://github.com/CC-David-CC/wordcraft/tree/f55f762561cdc9efe24d5d7d2dcd27eff6d5cbf7)
+and the [five-editor comparison](https://github.com/CC-David-CC/WebOS/blob/ea67331656c7a2cb06c04cb483dbb44394aac1d7/docs/QCODEX-EDITOR-RELEASES.md#linux-desktop-checks-with-qcodex).
+
+The Linux model selected the heading and saved the DOCX with a full path after a relative
+path was refused. Eleven calls completed. The file used Heading 1 and two Normal paragraphs.
+Both python-docx and LibreOffice confirmed a bold title and plain body text.
+
+A separate scripted test continued after 34 seconds idle. The connection refreshes before
+a command. An uncertain edit is never replayed automatically. The controlled window
+skips the startup update prompt. Manual checks remain available.
+
+### Earlier browser check
+
 Viewer `44d8252d` offered 20 functions under `mcp__wordcraft`. The five-editor profile
 offered 236 app functions across eight namespaces. Its terminal tools are counted separately.
 The signed checks used Qwen4 on R730 and disposable files. Costs describe individual runs.
@@ -10,19 +55,6 @@ A signed goal created a DOCX with a bold title and separate paragraphs.
 A fresh browser signed in again and reopened the saved document. This run used 15 model
 requests including the title and settled at 15,707 CC. The earlier joint edit below
 checked independent cursor movement and undo.
-
-## Linux desktop with QCodex
-
-The native server listed **20 tools**. A visible Linux window received the text edit and saved a DOCX.
-Install matching `wordcraft` and `wordcraft-cli` binaries and configure the `wordcraft` MCP
-server in your QCodex profile. Use `wordcraft-cli mcp --when-closed launch` as the command
-in a graphical session. Set `--automation-read-root` and `--automation-write-root` to a dedicated project directory.
-See the [native MCP guide](mcp.md) for file access and connection options.
-
-The check left the window idle for 34 seconds before continuing. The connection refresh happens before a command. An uncertain edit is never replayed automatically.
-The controlled window skips the startup update prompt. Manual update checks remain available.
-The desktop tests used the native QCodex app server with scripted calls. They do not establish
-that a model will select every listed tool.
 
 ## Try a small change
 
