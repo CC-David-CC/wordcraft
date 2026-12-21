@@ -292,3 +292,28 @@ fn agent_formatting_follows_the_selected_paragraph_and_rejects_a_stale_target() 
     assert_eq!(send(&mut app, "format.state", json!({}))["result"]["bold"], true);
     assert_eq!(app.session.sel, after);
 }
+
+#[test]
+fn agent_document_list_omits_the_start_screen_without_enabling_a_switch() {
+    let dir = Folder::new("start");
+    let ctx = crate::test_harness::context();
+    let mut app = linked(&dir, AgentSwitch::fixed(true, true));
+    app.ui.start_screen = true;
+    assert!(app.start_screen());
+    assert!(!app.has_document());
+    let placeholder = app.session.document_id();
+    let ask = |app: &mut WordApp, command: &str, params: serde_json::Value| {
+        let (request, _reply) = ControlRequest::new("engine.execute", json!({"command":command, "params":params}));
+        let Reply::Done(result) = control::handle_agent(app, &ctx, &request) else { panic!("expected a synchronous reply") };
+        result
+    };
+    let empty = ask(&mut app, "view.switchWindows", json!({}));
+    assert_eq!(empty["ok"], true);
+    assert_eq!(empty["result"]["documents"], json!([]));
+    assert_eq!(ask(&mut app, "view.switchWindows", json!({"id":placeholder}))["ok"], false);
+    assert!(!app.has_document());
+    assert_eq!(ask(&mut app, "file.new", json!({}))["ok"], true);
+    let opened = ask(&mut app, "view.switchWindows", json!({}));
+    assert_eq!(opened["result"]["documents"].as_array().unwrap().len(), 1);
+    assert_eq!(opened["result"]["documents"][0]["id"], app.session.document_id());
+}

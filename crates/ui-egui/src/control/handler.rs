@@ -558,6 +558,16 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
     if command == "edit.historyMode" {
         return err("Only the person can choose the history mode.");
     }
+    // list_documents asks for the window list without a switch target. The
+    // empty window holds a placeholder session until its first real document.
+    if !app.has_document()
+        && command == "view.switchWindows"
+        && p["doc"].is_null()
+        && p["params"].as_object().is_some_and(serde_json::Map::is_empty)
+        && app.session.documents().len() == 1
+    {
+        return ok(json!({"documents":[]}));
+    }
     if app.no_document.is_some() && matches!(command, "file.new" | "file.open") {
         let result = handle(app, ctx, req);
         if matches!(&result, Reply::Done(v) if v["ok"] == true) && app.no_document.is_none() {
