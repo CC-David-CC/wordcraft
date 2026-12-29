@@ -448,18 +448,17 @@ fn rdp(p: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
 /// A quadrilateral whose sides run (nearly) across and down the page, alternately.
 fn upright(c: &[[f32; 2]]) -> bool {
     let n = c.len();
+    // tan(15°) = 2 - sqrt(3). Compare slopes directly so the same edge in
+    // either direction gets the same answer across platform math libraries.
+    // Allow one f32 epsilon in the slope for rounded pen coordinates.
+    let limit = 2.0 - 3.0_f64.sqrt() + f64::from(f32::EPSILON);
     let dirs: Vec<Option<bool>> = (0..n)
         .map(|i| {
             let (a, b) = (c.get(i)?, c.get((i + 1) % n)?);
-            let deg = (b[1] - a[1]).atan2(b[0] - a[0]).to_degrees().rem_euclid(180.0);
-            // true: across, false: down; None when it's slanted.
-            if deg <= 15.0 || deg >= 165.0 {
-                Some(true)
-            } else if (75.0..=105.0).contains(&deg) {
-                Some(false)
-            } else {
-                None
-            }
+            let dx = (f64::from(b[0]) - f64::from(a[0])).abs();
+            let dy = (f64::from(b[1]) - f64::from(a[1])).abs();
+            let run = dx.max(dy);
+            (run > 0.0 && dx.min(dy) <= limit * run).then_some(dx > dy)
         })
         .collect();
     dirs.iter().all(Option::is_some) && (0..n).all(|i| dirs.get(i) != dirs.get((i + 1) % n))

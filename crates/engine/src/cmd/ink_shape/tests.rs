@@ -16,6 +16,21 @@ fn around(corners: &[[f32; 2]], per: usize) -> Vec<[f32; 2]> {
 }
 
 #[test]
+fn rectangle_limit_is_independent_of_stroke_direction() {
+    // These edges are a 15 degree shear, rounded to the stroke's single-precision page coordinates.
+    for sign in [-1.0, 1.0] {
+        for (tilt, expected) in [(14.9_f64, "rectangle"), (15.0, "rectangle"), (15.1, "polygon")] {
+            let offset = sign * 65.0 * tilt.to_radians().tan();
+            let mut stroke = [[160.0, 240.0], [320.0, 240.0], [(320.0 + offset) as f32, 305.0], [(160.0 + offset) as f32, 305.0], [160.0, 240.0]];
+            for _ in 0..2 {
+                assert_eq!(recognise(&stroke).map(|s| s.name()), Some(expected), "{stroke:?}");
+                stroke.reverse();
+            }
+        }
+    }
+}
+
+#[test]
 fn rectangles_ellipses_lines_and_triangles_are_recognised() {
     // A rectangle, started mid-side as people often do.
     let rect = around(&[[50.0, 10.0], [110.0, 10.0], [110.0, 70.0 + 0.0], [10.0, 70.0], [10.0, 10.0]], 12);
