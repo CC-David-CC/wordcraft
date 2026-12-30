@@ -303,6 +303,33 @@ fn agent_formatting_follows_the_selected_paragraph_and_rejects_a_stale_target() 
 }
 
 #[test]
+fn agent_caret_and_paragraph_alignment_use_the_same_selection_as_style() {
+    let dir = Folder::new("agent-caret-format");
+    let ctx = crate::test_harness::context();
+    let mut app = linked(&dir, AgentSwitch::fixed(true, true));
+    let send = |app: &mut WordApp, command: &str, params: serde_json::Value| {
+        let (request, _reply) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+        let Reply::Done(result) = control::handle_agent(app, &ctx, &request) else { panic!("expected a synchronous reply") };
+        assert_eq!(result["ok"], true, "{command}: {result}");
+    };
+    app.session.run("edit.pasteText", &json!({"text":"Same\nSame\nBody"})).unwrap();
+    let human = app.session.sel.clone();
+    send(&mut app, "caret.set", json!({"pos":{"story":"body","path":[1],"off":0}}));
+    assert_eq!(app.session.sel, human);
+    send(&mut app, "para.style", json!({"style":"Title"}));
+    send(&mut app, "para.align", json!({"value":"right"}));
+    assert_eq!(app.session.sel, human);
+    let doc = app.session.run("document.inspect", &json!({})).unwrap();
+    let blocks = &doc["blocks"];
+    assert_eq!(blocks[1]["style"], "Title");
+    assert_eq!(blocks[1]["props"]["align"], "right");
+    for index in [0, 2] {
+        assert_ne!(blocks[index]["style"], "Title");
+        assert_ne!(blocks[index]["props"]["align"], "right");
+    }
+}
+
+#[test]
 fn agent_document_list_omits_the_start_screen_without_enabling_a_switch() {
     let dir = Folder::new("start");
     let ctx = crate::test_harness::context();

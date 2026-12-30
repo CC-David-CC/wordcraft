@@ -585,7 +585,7 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
         return result;
     }
     let read = matches!(command, "document.text" | "document.inspect");
-    let position = matches!(command, "caret.docStart" | "caret.docEnd" | "select.text" | "select.range");
+    let position = matches!(command, "caret.set" | "caret.docStart" | "caret.docEnd" | "select.text" | "select.range");
     let history = matches!(command, "edit.undo" | "edit.redo" | "edit.undoHuman");
     if !(read
         || position
@@ -597,6 +597,12 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
                 | "text.newParagraph"
                 | "edit.pasteText"
                 | "para.style"
+                | "para.align"
+                | "para.alignLeft"
+                | "para.alignCenter"
+                | "para.alignRight"
+                | "para.justify"
+                | "para.distribute"
                 | "format.state"
                 | "format.set"
                 | "format.bold"
