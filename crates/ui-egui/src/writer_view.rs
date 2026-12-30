@@ -25,13 +25,7 @@ impl SelectionCommand {
     /// An invalid explicit position must not be clamped onto a different paragraph.
     /// Coordinates and text searches are resolved by the shared engine itself.
     pub fn validate(s: &Session, id: &str, params: &serde_json::Value) -> Result<(), &'static str> {
-        let valid = |v: &serde_json::Value| wordcraft_engine::cmd::parse_pos(v).is_some_and(|pos| s.doc.clamp(&pos) == pos);
-        let ok = match id {
-            "caret.set" => params.get("pos").is_none_or(valid),
-            "select.range" => valid(&params["anchor"]) && valid(&params["focus"]),
-            _ => true,
-        };
-        if ok { Ok(()) } else { Err("Position outside the document. Inspect the document and reselect the text.") }
+        wordcraft_engine::cmd::validate_selection_target(s, id, params)
     }
 }
 

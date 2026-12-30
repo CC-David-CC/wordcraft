@@ -36,6 +36,33 @@ fn lifecycle_and_tools() {
 }
 
 #[test]
+fn invalid_positions_leave_the_headless_writer_on_the_selected_paragraph() {
+    let mut s = Headless::default();
+    s.answer("edit.pasteText", json!({"text":"Same\nSame\nBody"})).unwrap();
+    let target = json!({"story":"body","path":[1],"off":0});
+    let stale = json!({"story":"body","path":[999],"off":0});
+    s.answer("caret.set", json!({"pos":target})).unwrap();
+    let original = s.session.sel.clone();
+    for (command, params) in [
+        ("caret.set", json!({"pos":stale})),
+        ("select.range", json!({"anchor":target,"focus":stale})),
+        ("select.range", json!({"anchor":stale,"focus":target})),
+    ] {
+        for method in ["engine.execute", "command", command] {
+            let args = if method == command { params.clone() } else { json!({"command":command,"params":params}) };
+            assert!(s.answer(method, args).is_err());
+            assert_eq!(s.session.sel, original);
+        }
+    }
+    s.answer("para.style", json!({"style":"Title"})).unwrap();
+    let doc = s.answer("document.inspect", json!({})).unwrap();
+    let blocks = &doc["blocks"];
+    assert_eq!(blocks[1]["style"], "Title");
+    assert_ne!(blocks[0]["style"], "Title");
+    assert_ne!(blocks[2]["style"], "Title");
+}
+
+#[test]
 fn agent_writes_a_formatted_document() {
     let mut s = Server::new(Box::new(Headless::default()));
     tool(&mut s, "new_document", json!({}));
