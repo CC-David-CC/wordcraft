@@ -554,7 +554,7 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) 
 /// install a second view across an operation that can switch the document.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
-    use crate::writer_view::WriterView;
+    use crate::writer_view::{SelectionCommand, WriterView};
     use wordcraft_doc::StoryRef;
     use wordcraft_engine::Selection;
 
@@ -585,10 +585,11 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
         return result;
     }
     let read = matches!(command, "document.text" | "document.inspect");
-    let position = matches!(command, "caret.set" | "caret.docStart" | "caret.docEnd" | "select.text" | "select.range");
+    let selection_command = SelectionCommand::from_id(command);
+    let position = selection_command == Some(SelectionCommand::Position);
     let history = matches!(command, "edit.undo" | "edit.redo" | "edit.undoHuman");
     if !(read
-        || position
+        || selection_command.is_some()
         || history
         || matches!(
             command,
@@ -596,13 +597,6 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
                 | "text.insert"
                 | "text.newParagraph"
                 | "edit.pasteText"
-                | "para.style"
-                | "para.align"
-                | "para.alignLeft"
-                | "para.alignCenter"
-                | "para.alignRight"
-                | "para.justify"
-                | "para.distribute"
                 | "format.state"
                 | "format.set"
                 | "format.bold"
@@ -629,10 +623,13 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
     let Some(agents) = app.agents.as_mut() else { return err("Agent link closed") };
     agents.cursors.retain(|id, _| app.session.is_open(*id));
     let previous = agents.cursors.get(&doc).cloned();
-    let selection = |s: &Session| match &previous {
-        Some((rev, sel)) if *rev == s.rev() => Ok(sel.clone()),
-        Some(_) if !(read || position || history) => Err("The document changed. Read it and reselect the intended text."),
-        _ => Ok(Selection::caret(s.doc.end_of(StoryRef::Body))),
+    let selection = |s: &Session| {
+        SelectionCommand::validate(s, command, &p["params"])?;
+        match &previous {
+            Some((rev, sel)) if *rev == s.rev() => Ok(sel.clone()),
+            Some(_) if !(read || position || history) => Err("The document changed. Read it and reselect the intended text."),
+            _ => Ok(Selection::caret(s.doc.end_of(StoryRef::Body))),
+        }
     };
     let finish = |s: &Session, sel| {
         let after = if history { Selection::caret(s.doc.end_of(StoryRef::Body)) } else { sel };

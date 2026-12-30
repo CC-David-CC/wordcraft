@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use wordcraft_doc::{Pos, StoryRef};
 use wordcraft_engine::{Selection, Session};
 use wordcraft_mcp::{Backend, tools};
+use wordcraft_ui_egui::writer_view::SelectionCommand;
 
 #[derive(Default)]
 pub(super) struct Writer {
@@ -152,26 +153,23 @@ struct LinkedDocument<'a> {
 }
 
 fn supported(id: &str) -> bool {
-    matches!(
-        id,
-        "caret.docStart"
-            | "caret.docEnd"
-            | "select.text"
-            | "text.insert"
-            | "document.text"
-            | "document.inspect"
-            | "document.selection"
-            | "format.bold"
-            | "format.italic"
-            | "format.underline"
-            | "para.style"
-            | "format.state"
-            | "format.set"
-            | "edit.undoHuman"
-            | "edit.undo"
-            | "edit.redo"
-            | "insert.spreadsheet"
-    )
+    SelectionCommand::from_id(id).is_some()
+        || matches!(
+            id,
+            "text.insert"
+                | "document.text"
+                | "document.inspect"
+                | "document.selection"
+                | "format.bold"
+                | "format.italic"
+                | "format.underline"
+                | "format.state"
+                | "format.set"
+                | "edit.undoHuman"
+                | "edit.undo"
+                | "edit.redo"
+                | "insert.spreadsheet"
+        )
 }
 
 impl LinkedDocument<'_> {
@@ -179,6 +177,15 @@ impl LinkedDocument<'_> {
         if !supported(id) || !params.is_object() {
             return Err("Command unavailable on the linked WordCraft cursor. Use list_commands.".into());
         }
+        // The browser link grants access to the document body only.
+        let in_body = |v: &Value| wordcraft_engine::cmd::parse_pos(v).is_some_and(|pos| pos.story == StoryRef::Body);
+        match id {
+            "caret.set" if params.get("pos").is_some_and(|pos| !in_body(pos)) => return Err("Select a position in the document body.".into()),
+            "select.range" if !in_body(&params["anchor"]) || !in_body(&params["focus"]) => return Err("Select a range in the document body.".into()),
+            "caret.set" => params["story"] = json!("body"),
+            _ => {}
+        }
+        SelectionCommand::validate(self.s, id, &params)?;
         let selected = !self.writer.selection.is_collapsed();
         if id.starts_with("format.") && id != "format.state" && !selected {
             return Err("Select the text to format on the agent cursor first.".into());

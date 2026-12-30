@@ -3,6 +3,38 @@
 use wordcraft_doc::{Pos, StoryRef};
 use wordcraft_engine::{Selection, Session, WindowView};
 
+/// Cursor commands must run with the independent writer installed on both hosts.
+/// In particular a position and the subsequent paragraph operation must never
+/// alternate between the writer and the person typing in the editor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SelectionCommand {
+    Position,
+    Paragraph,
+}
+
+impl SelectionCommand {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "caret.set" | "caret.docStart" | "caret.docEnd" | "select.text" | "select.range" | "select.all" => Some(Self::Position),
+            "para.style" | "para.align" | "para.alignLeft" | "para.alignCenter" | "para.alignRight" | "para.justify" | "para.distribute"
+            | "para.numbering" | "para.bullets" | "para.listLevel" => Some(Self::Paragraph),
+            _ => None,
+        }
+    }
+
+    /// An invalid explicit position must not be clamped onto a different paragraph.
+    /// Coordinates and text searches are resolved by the shared engine itself.
+    pub fn validate(s: &Session, id: &str, params: &serde_json::Value) -> Result<(), &'static str> {
+        let valid = |v: &serde_json::Value| wordcraft_engine::cmd::parse_pos(v).is_some_and(|pos| s.doc.clamp(&pos) == pos);
+        let ok = match id {
+            "caret.set" => params.get("pos").is_none_or(valid),
+            "select.range" => valid(&params["anchor"]) && valid(&params["focus"]),
+            _ => true,
+        };
+        if ok { Ok(()) } else { Err("Position outside the document. Inspect the document and reselect the text.") }
+    }
+}
+
 #[must_use]
 pub struct WriterView {
     human: WindowView,

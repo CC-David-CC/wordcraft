@@ -280,3 +280,33 @@ fn agent_formatting_matches_the_linked_selection_without_taking_the_human_cursor
     assert_eq!(s.sel, mine);
     assert_eq!(state(&mut w, &mut s)["bold"], false);
 }
+
+#[test]
+fn paragraph_commands_share_the_agent_position_and_preserve_the_human_selection() {
+    for (command, params) in [
+        ("caret.set", json!({"pos":Pos::body(1, 0)})),
+        ("select.range", json!({"anchor":Pos::body(1, 0),"focus":Pos::body(1, 4)})),
+        ("select.text", json!({"text":"Same","occurrence":2})),
+    ] {
+        let (mut w, mut s) = start("Same\nSame\nBody");
+        let human = s.sel.clone();
+        for (id, args) in [(command, params), ("para.style", json!({"style":"Title"})), ("para.align", json!({"value":"right"}))] {
+            let result = call(&mut w, &mut s, "execute", json!({"command":id,"params":args}));
+            assert_eq!(result["data"]["isError"], false, "{result}");
+            assert_eq!(s.sel, human);
+        }
+        let doc = s.run("document.inspect", &json!({})).unwrap();
+        let blocks = &doc["blocks"];
+        assert_eq!(blocks[1]["style"], "Title");
+        assert_eq!(blocks[1]["props"]["align"], "right");
+        for index in [0, 2] {
+            assert_ne!(blocks[index]["style"], "Title");
+            assert_ne!(blocks[index]["props"]["align"], "right");
+        }
+        let point = w.point();
+        let refused = call(&mut w, &mut s, "execute", json!({"command":"caret.set","params":{"pos":Pos::body(20, 0)}}));
+        assert_eq!(refused["data"]["isError"], true);
+        assert_eq!(w.point(), point);
+        assert_eq!(s.sel, human);
+    }
+}
