@@ -69,14 +69,15 @@ pub struct DocState {
     pub(super) document_id: u64,
     pub(super) untitled: u32,
     pub(super) made_rev: u64,
+    pub(super) password_rev: u64,
     pub(super) ime_body_epoch: u64,
     pub(super) cache: LayoutCache,
     pub(super) layout: LayoutSlots,
     pub(super) typing: Option<TypedWord>,
-    pub(super) originals: std::collections::HashMap<String, String>,
+    pub(super) originals: std::sync::Arc<std::collections::HashMap<String, String>>,
     pub(super) md_source: Option<crate::cmd::md_source::MdSource>,
     pub(super) md_file: crate::cmd::md_source::FileText,
-    pub(super) picture_looks: std::collections::HashMap<String, crate::cmd::objects::PictureLook>,
+    pub(super) picture_looks: std::sync::Arc<std::collections::HashMap<String, crate::cmd::objects::PictureLook>>,
     pub(super) versions: Vec<(String, String, Document)>,
     pub(super) autosave: bool,
     pub(super) bib_style: String,
@@ -86,6 +87,7 @@ pub struct DocState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) recovery_slot: crate::recovery::Slot,
     pub(super) also_selected: Vec<Pos>,
+    pub(super) member: Option<crate::cmd::canvas::CanvasMember>,
     pub(super) column: Option<ColumnBlock>,
     pub(super) column_mode: bool,
     pub(super) widened: Option<Widened>,
@@ -129,6 +131,7 @@ impl DocState {
             document_id: next_document_id(),
             untitled,
             made_rev: 1,
+            password_rev: 0,
             ime_body_epoch: 0,
             cache: LayoutCache::new(),
             layout: Default::default(),
@@ -146,6 +149,7 @@ impl DocState {
             #[cfg(not(target_arch = "wasm32"))]
             recovery_slot: Default::default(),
             also_selected: Vec::new(),
+            member: None,
             column: None,
             column_mode: false,
             widened: None,
@@ -236,6 +240,7 @@ impl Session {
             document_id: _,
             untitled: _,
             made_rev: _,
+            password_rev: _,
             ime_body_epoch: _,
             cache: _,
             layout: _,
@@ -253,6 +258,7 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
                 recovery_slot: _,
             also_selected: _,
+            member: _,
             column: _,
             column_mode: _,
             widened: _,
@@ -301,6 +307,8 @@ impl Session {
             // Keyed by document id and revision, so one cache serves every document.
             protect_facts: _,
             format_state: _,
+            text_box_anchor_reads: _,
+            text_box_anchor_epoch: _,
             // The input method talks to the window, whichever document it shows; the IME
             // context is keyed by `document_id`.
             ime_state_revision: _,
@@ -310,8 +318,7 @@ impl Session {
                 ime_state_exhausted: _,
             pending_ime_application_change: _,
             ime_origin: _,
-            // A picked Drawing Canvas member is cleared by a switch, not kept per document.
-            member: _,
+            edit_after: _,
             others: _,
             order: _,
             untitled_count: _,
@@ -349,6 +356,7 @@ impl Session {
             document_id,
             untitled,
             made_rev,
+            password_rev,
             ime_body_epoch,
             cache,
             layout,
@@ -366,6 +374,7 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
             recovery_slot,
             also_selected,
+            member,
             column,
             column_mode,
             widened,
@@ -374,7 +383,7 @@ impl Session {
         } = d;
         swap(&mut self.doc, doc);
         swap(&mut self.sel, sel);
-        swap(&mut self.view, view);
+        self.swap_view_state(view);
         swap(&mut self.pending, pending);
         swap(&mut self.pending_at, pending_at);
         swap(&mut self.path, path);
@@ -402,6 +411,7 @@ impl Session {
         swap(&mut self.document_id, document_id);
         swap(&mut self.untitled, untitled);
         swap(&mut self.made_rev, made_rev);
+        swap(&mut self.password_rev, password_rev);
         swap(&mut self.ime_body_epoch, ime_body_epoch);
         swap(&mut self.cache, cache);
         swap(&mut self.layout, layout);
@@ -419,13 +429,12 @@ impl Session {
         #[cfg(not(target_arch = "wasm32"))]
         swap(&mut self.recovery_slot, recovery_slot);
         swap(&mut self.also_selected, also_selected);
+        swap(&mut self.member, member);
         swap(&mut self.column, column);
         swap(&mut self.column_mode, column_mode);
         swap(&mut self.widened, widened);
         swap(&mut self.edit_marks, edit_marks);
         swap(&mut self.go_back_step, go_back_step);
-        // A picked Drawing Canvas member (#2637) belongs to the document left behind.
-        self.member = None;
     }
 
     /// Make document `id` active without anything else a switch by the user does.
@@ -514,8 +523,8 @@ impl Session {
         self.add(doc, 0)
     }
 
-    /// Adds `doc` to the session and makes it active, parking the previously active document
-    /// and applying any pending Markdown Source text first.
+    /// Adds `doc` with its own opening zoom, parking the previous document and applying
+    /// any pending Markdown Source text first.
     fn add(&mut self, mut doc: Document, untitled: u32) -> u64 {
         crate::cmd::md_source::apply(self);
         doc.ensure_nonempty();
@@ -528,6 +537,9 @@ impl Session {
         self.swap_doc(&mut d);
         self.others.push(d);
         self.stop_reading_elsewhere();
+        if self.prefs.default_zoom.is_some() {
+            self.apply_document_zoom();
+        }
         id
     }
 
@@ -600,6 +612,9 @@ impl Session {
                 let mut fresh = DocState::new(doc, self.untitled_count, view);
                 self.order = vec![fresh.document_id];
                 self.swap_doc(&mut fresh);
+                if self.prefs.default_zoom.is_some() {
+                    self.apply_document_zoom();
+                }
                 self.forget_recovery_copy(&fresh);
             }
         }
@@ -685,6 +700,12 @@ impl Session {
         })
     }
 
+    /// The files of all open documents, the active one included, for a write that must not
+    /// replace any of them ([`crate::io::write_file_beside_open`]).
+    pub fn open_paths(&self) -> Vec<std::path::PathBuf> {
+        self.path.iter().cloned().chain(self.others.iter().filter_map(|d| d.path.clone())).collect()
+    }
+
     /// Stop a Read Aloud reading of a document that isn't the active one (it highlights its
     /// sentences in the document shown).
     fn stop_reading_elsewhere(&mut self) {
@@ -710,7 +731,7 @@ impl Session {
             s.redo = redo;
             s.typing_open = typing_open;
             s.undo_evicted = evicted;
-            s.column = column;
+            (s.column, s.column_mode) = column;
         });
     }
 }

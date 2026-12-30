@@ -29,6 +29,7 @@ macro_rules! tl {
 pub mod a11y;
 pub mod a11y_pane;
 pub mod backstage;
+pub(crate) mod bullet_library;
 pub mod canvas;
 pub mod caret_glide;
 pub mod chrome;
@@ -54,6 +55,7 @@ mod local_time;
 pub mod md_source;
 pub mod mini_toolbar;
 pub mod objects;
+mod open_with;
 pub mod options;
 /// The window identity of the channel this build runs as (stable or Nightly).
 pub mod os_window;
@@ -115,7 +117,9 @@ mod state;
 pub use app::fonts::ui_fonts;
 #[cfg(test)]
 pub(crate) use app::works_without_document;
-pub use services::{HostDocument, HostDocumentFn, HostDocumentRequest, HostDocumentState, HostSaveContext, HostSaveFn, Services};
+#[cfg(any(windows, unix))]
+pub use printing::native_print_papers;
+pub use services::{HostDocument, HostDocumentFn, HostDocumentRequest, HostDocumentState, HostSaveContext, HostSaveFn, PrintPaper, Services};
 pub use state::{AutoSaveBlock, keeps_everything};
 
 /// A status-bar message and when it stops showing.
@@ -126,6 +130,15 @@ pub(crate) struct Status {
     pub until: f64,
     /// The tone it reads in; failures are `Bad`.
     pub tone: craft::theme::variant::Tone,
+}
+
+/// What a save of a document writes: its text revision ([`Session::rev`]) and how many times its
+/// password changed ([`Session::password_rev`]). A password change isn't a text revision, so other
+/// windows keep their selections, but a save started before it doesn't have it (#8349 review).
+type SaveState = (u64, u64);
+
+fn save_state(s: &Session) -> SaveState {
+    (s.rev(), s.password_rev())
 }
 
 /// A save the browser's picker hasn't finished.
@@ -141,11 +154,26 @@ struct SaveInFlight {
     hosted: bool,
     /// Return from the same File page after confirmed delivery.
     backstage_page: Option<String>,
-    /// The session revision when the save started: a later edit isn't in that save.
-    rev: u64,
-    /// Puts back what a Save stamped (zoom, author, dates, revision) and the dirty flag, when the
+    /// Whether delivery belongs to the File page's export feedback.
+    export_copy: bool,
+    /// What the save writes ([`save_state`]): a later edit or password change isn't in it.
+    rev: SaveState,
+    /// Whether the document had unsaved changes before this save, or before an earlier save of
+    /// the same text still unanswered when this one began: what a failed save puts back.
+    dirty_before: bool,
+    /// An earlier save of the same text failed and marked the document unsaved again: when this
+    /// one writes the file, the document is saved. Otherwise a written save leaves `dirty` as it
+    /// is, since a change that doesn't advance the revision (Markdown Source text) isn't in the file.
+    after_failed: bool,
+    /// The revision a later save of this document wrote while this one was unanswered: if this
+    /// one fails while the document is still at that revision, its text is in a file.
+    written_rev: Option<SaveState>,
+    /// Puts back what a Save stamped (zoom, author, dates, revision), with `dirty_before`, when the
     /// save doesn't reach its destination and nothing was edited since. `None` for an export.
     undo_stamp: Option<Box<dyn FnOnce(&mut wordcraft_engine::Session)>>,
+    /// An embedded object's file going out as a download (#8823), not the document: closing the
+    /// document never waits on it.
+    embedded_file: bool,
 }
 
 /// File › Options › Advanced › Linux display server (#2184, `ui.displayServer`): how the desktop
@@ -402,6 +430,8 @@ pub struct WordApp {
     /// A host writer has a different insertion point. It never owns keyboard or IME focus.
     pub(crate) writer_caret: Option<(u64, u64, wordcraft_doc::Pos)>,
     pub ui: prefs::Prefs,
+    /// Shared like the recent list itself, so a change of agent access invalidates every window.
+    pub(crate) recent_details: backstage::RecentDetails,
     pub services: Services,
     /// The app's host: files, jobs, settings sections and the language, shared with the framework.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
@@ -438,7 +468,11 @@ pub struct WordApp {
     pub clipboard_published: bool,
     #[cfg(target_arch = "wasm32")]
     pending_browser_paste: Option<system_clipboard::PendingBrowserPaste>,
+    /// Successful writes to the primary selection so far, from any window (#6473): a failed
+    /// write is retried only while no newer one has been published since.
+    pub(crate) primary_published: u64,
     pub printing: printing::State,
+    pending_print_properties: Option<printing::PropertiesRequest>,
     print_feedback_seen: Option<printing::Feedback>,
     /// Which job message is current: bumped when a job starts and whenever the message changes,
     /// so a window can tell a new result from one it already said even when the text is the same.
@@ -479,6 +513,10 @@ pub struct WordApp {
     pub(crate) packs_rt: language_packs::Runtime,
     /// The control channel's requests and replies, once a host started it.
     pub(crate) control: Option<craft::automation::control::ControlChannel>,
+    /// Last document selection this window published to the primary selection (#6473), so it is
+    /// not republished every frame. Per window, as each window has its own caret: one shared
+    /// record would be replaced by another window's pass and publish again.
+    pub(crate) shared_selection: Option<system_clipboard::SharedSelection>,
     /// Agents in the open window: the agent link, the launcher's switch and the folders agent
     /// requests are confined to ([`agents`]); `None` in a window without them (tests, the web).
     #[cfg(not(target_arch = "wasm32"))]
@@ -588,6 +626,12 @@ pub struct WordApp {
     pub(crate) windows: windows::Windows,
     /// The document the last print job was for: its window reports how the job went.
     print_document: Option<u64>,
+    /// Each window's name for the system's app chooser to open over, by viewport (`x11:<id>`),
+    /// from the desktop host ([`WordApp::set_chooser_parents`]); empty where it gives none.
+    chooser_parents: Vec<(egui::ViewportId, String)>,
+    /// The Open With… choosers this window started that are still open, each shown off the UI
+    /// thread (#8823): each reports how it went to this window. Per window.
+    open_with: Vec<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// The open state of the Quick Access Toolbar menu, the undo list, the status menus and the missing-fonts box.
     pub(crate) chrome: chrome::ChromeOpen,
     /// The File page's state.
