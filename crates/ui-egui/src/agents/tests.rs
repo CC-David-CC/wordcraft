@@ -353,3 +353,69 @@ fn agent_document_list_omits_the_start_screen_without_enabling_a_switch() {
     assert_eq!(opened["result"]["documents"].as_array().unwrap().len(), 1);
     assert_eq!(opened["result"]["documents"][0]["id"], app.session.document_id());
 }
+
+#[test]
+fn agent_lines_units_and_columns_use_the_writers_paragraph() {
+    use wordcraft_doc::Pos;
+    let dir = Folder::new("writer-ranges");
+    let ctx = crate::test_harness::context();
+    let send = |app: &mut WordApp, command: &str, params: serde_json::Value| {
+        let (req, _reply) = ControlRequest::new("engine.execute", json!({"command":command,"params":params}));
+        let Reply::Done(result) = control::handle_agent(app, &ctx, &req) else { panic!("expected a synchronous reply") };
+        result
+    };
+    let start = Pos::body(1, 0);
+    let end = Pos::body(1, 4);
+    let past = Pos::body(99, 0);
+    for (command, valid, invalid) in [
+        ("select.line", json!({"pos":start}), json!({"pos":past})),
+        ("select.dragUnit", json!({"unit":"word","start":start,"end":end,"pos":start}), json!({"unit":"word","start":start,"end":past,"pos":start})),
+        ("select.column", json!({"anchor":start,"focus":end}), json!({"anchor":start,"focus":past})),
+    ] {
+        let mut app = linked(&dir, AgentSwitch::fixed(true, true));
+        app.session.run("edit.pasteText", &json!({"text":"Same\nSame\nBody"})).unwrap();
+        let human = app.session.sel.clone();
+        assert_eq!(send(&mut app, "caret.set", json!({"pos":{"block":0}}))["ok"], true);
+        assert_eq!(send(&mut app, command, valid)["ok"], true, "{command}");
+        assert_eq!(app.session.sel, human);
+        assert_eq!(send(&mut app, command, invalid)["ok"], false, "{command}");
+        assert_eq!(app.session.sel, human);
+        assert_eq!(send(&mut app, "para.style", json!({"style":"Title"}))["ok"], true);
+        let doc = app.session.run("document.inspect", &json!({})).unwrap();
+        let blocks = &doc["blocks"];
+        assert_ne!(blocks[0]["style"], "Title");
+        assert_eq!(blocks[1]["style"], "Title", "{command}");
+        assert_ne!(blocks[2]["style"], "Title");
+        assert_eq!(app.session.sel, human);
+        app.session.run("text.insert", &json!({"text":"!"})).unwrap();
+        let after = app.session.sel.clone();
+        assert_eq!(send(&mut app, "select.line", json!({}))["ok"], false);
+        assert_eq!(send(&mut app, "select.column", json!({"on":true}))["ok"], false);
+        assert_eq!(app.session.sel, after);
+    }
+}
+
+#[test]
+fn agent_column_keeps_each_rows_selection_for_the_next_command() {
+    use wordcraft_doc::Pos;
+    let dir = Folder::new("writer-column");
+    let ctx = crate::test_harness::context();
+    let mut app = linked(&dir, AgentSwitch::fixed(true, true));
+    let send = |app: &mut WordApp, command: &str, params: serde_json::Value| {
+        let (req, _reply) = ControlRequest::new("engine.execute", json!({"command":command,"params":params}));
+        let Reply::Done(result) = control::handle_agent(app, &ctx, &req) else { panic!("expected a synchronous reply") };
+        assert_eq!(result["ok"], true, "{command}: {result}");
+        result["result"].clone()
+    };
+    app.session.run("edit.pasteText", &json!({"text":"North\nNorth\nBody"})).unwrap();
+    let human = app.session.sel.clone();
+    let result = send(&mut app, "select.column", json!({"anchor":Pos::body(0,1),"focus":Pos::body(1,3)}));
+    assert_eq!(result["rows"], json!(["or", "or"]));
+    let selected = send(&mut app, "document.selection", json!({}));
+    assert_eq!(selected["text"], "or\nor");
+    assert_eq!(app.session.sel, human);
+    assert!(app.session.column_segments().is_none());
+    send(&mut app, "caret.set", json!({"pos":Pos::body(0,1)}));
+    assert_eq!(send(&mut app, "document.selection", json!({}))["text"], "");
+    assert_eq!(app.session.sel, human);
+}

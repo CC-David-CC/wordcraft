@@ -1,7 +1,7 @@
 //! A synchronous exchange of the visible view and an independent writer.
 //! Restore before returning to the UI, including on a refused command.
 use wordcraft_doc::{Pos, StoryRef};
-use wordcraft_engine::{Selection, Session, WindowView};
+use wordcraft_engine::{ColumnBlock, Selection, Session, WindowView};
 
 /// Cursor commands must run with the independent writer installed on both hosts.
 /// In particular a position and the subsequent paragraph operation must never
@@ -15,7 +15,8 @@ pub enum SelectionCommand {
 impl SelectionCommand {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
-            "caret.set" | "caret.docStart" | "caret.docEnd" | "select.text" | "select.range" | "select.all" => Some(Self::Position),
+            "caret.set" | "caret.docStart" | "caret.docEnd" | "select.text" | "select.range" | "select.all" | "select.line" | "select.dragUnit"
+            | "select.column" => Some(Self::Position),
             "para.style" | "para.align" | "para.alignLeft" | "para.alignCenter" | "para.alignRight" | "para.justify" | "para.distribute"
             | "para.numbering" | "para.bullets" | "para.listLevel" => Some(Self::Paragraph),
             _ => None,
@@ -29,6 +30,21 @@ impl SelectionCommand {
     }
 }
 
+/// Between commands a rectangular selection needs its individual rows. Keeping only
+/// the two corners would include all the intervening text in the next edit.
+#[derive(Clone, Default)]
+pub struct WriterCursor {
+    pub selection: Selection,
+    column: Option<ColumnBlock>,
+    column_mode: bool,
+}
+
+impl WriterCursor {
+    pub fn caret(position: Pos) -> Self {
+        Self { selection: Selection::caret(position), ..Self::default() }
+    }
+}
+
 #[must_use]
 pub struct WriterView {
     human: WindowView,
@@ -37,14 +53,16 @@ pub struct WriterView {
 }
 
 impl WriterView {
-    pub fn enter(s: &mut Session, selection: &Selection) -> Self {
+    pub fn enter(s: &mut Session, cursor: &WriterCursor) -> Self {
         s.history_writer(true);
-        let view = Self { human: s.take_view(), before: selection.clone(), revision: s.rev() };
-        s.set_selection(selection.clone());
+        let view = Self { human: s.take_view(), before: cursor.selection.clone(), revision: s.rev() };
+        s.set_selection(cursor.selection.clone());
+        s.column = cursor.column.clone();
+        s.column_mode = cursor.column_mode;
         view
     }
 
-    pub fn restore(self, s: &mut Session, action: &str) -> Selection {
+    pub fn restore(self, s: &mut Session, action: &str) -> WriterCursor {
         let mut user = self.human.selection().clone();
         let after = s.sel.clone();
         let pasted = s.rev() != self.revision
@@ -60,12 +78,14 @@ impl WriterView {
             shift(&mut user.anchor, &start, &end, &next);
             shift(&mut user.focus, &start, &end, &next);
         }
+        let column = s.column.take().filter(|c| c.sel == after);
+        let cursor = WriterCursor { selection: after, column, column_mode: s.column_mode };
         s.put_view(self.human);
         s.history_writer(false);
         if pasted {
             s.sel = Selection { anchor: s.doc.clamp(&user.anchor), focus: s.doc.clamp(&user.focus) };
         }
-        after
+        cursor
     }
 }
 

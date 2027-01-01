@@ -554,13 +554,12 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) 
 /// install a second view across an operation that can switch the document.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
-    use crate::writer_view::{SelectionCommand, WriterView};
+    use crate::writer_view::{SelectionCommand, WriterCursor, WriterView};
     use wordcraft_doc::StoryRef;
-    use wordcraft_engine::Selection;
 
     let p = &req.params;
     let command = match req.method.as_str() {
-        "engine.execute" | "command" => p["command"].as_str().unwrap_or_default(),
+        "engine.execute" | "command" => p["command"].as_str().or_else(|| p["id"].as_str()).unwrap_or_default(),
         "document.inspect" => "document.inspect",
         _ => return handle(app, ctx, req),
     };
@@ -586,7 +585,12 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
     }
     let read = matches!(command, "document.text" | "document.inspect");
     let selection_command = SelectionCommand::from_id(command);
-    let position = selection_command == Some(SelectionCommand::Position);
+    let position = selection_command == Some(SelectionCommand::Position)
+        && match command {
+            "select.line" => p["params"].get("pos").is_some(),
+            "select.column" => p["params"].get("anchor").is_some() || p["params"].get("from").is_some(),
+            _ => true,
+        };
     let history = matches!(command, "edit.undo" | "edit.redo" | "edit.undoHuman");
     if !(read
         || selection_command.is_some()
@@ -628,11 +632,11 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
         match &previous {
             Some((rev, sel)) if *rev == s.rev() => Ok(sel.clone()),
             Some(_) if !(read || position || history) => Err("The document changed. Read it and reselect the intended text."),
-            _ => Ok(Selection::caret(s.doc.end_of(StoryRef::Body))),
+            _ => Ok(WriterCursor::caret(s.doc.end_of(StoryRef::Body))),
         }
     };
     let finish = |s: &Session, sel| {
-        let after = if history { Selection::caret(s.doc.end_of(StoryRef::Body)) } else { sel };
+        let after = if history { WriterCursor::caret(s.doc.end_of(StoryRef::Body)) } else { sel };
         (s.rev(), after)
     };
     let (outcome, cursor) = if doc == app.session.document_id() {
@@ -662,7 +666,7 @@ pub(crate) fn handle_agent(app: &mut WordApp, ctx: &egui::Context, req: &Control
     };
     if matches!(&outcome,Reply::Done(v) if v["ok"]==true) {
         if doc == app.session.document_id() {
-            app.set_writer_caret(Some(cursor.1.focus.clone()));
+            app.set_writer_caret(Some(cursor.1.selection.focus.clone()));
             ctx.request_repaint();
         }
         if let Some(a) = app.agents.as_mut() {

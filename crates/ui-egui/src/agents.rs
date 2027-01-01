@@ -50,7 +50,7 @@ pub struct Agents {
     default_folder: Option<PathBuf>,
     /// While the agent link serves: what its requests may read and write. Never `None` then.
     roots: Option<Arc<AutomationRoots>>,
-    pub(crate) cursors: std::collections::BTreeMap<u64, (u64, wordcraft_engine::Selection)>,
+    pub(crate) cursors: std::collections::BTreeMap<u64, (u64, crate::writer_view::WriterCursor)>,
 }
 
 impl Agents {

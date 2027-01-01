@@ -10,14 +10,14 @@ use serde_json::{Value, json};
 use wordcraft_doc::{Pos, StoryRef};
 use wordcraft_engine::{Selection, Session};
 use wordcraft_mcp::{Backend, tools};
-use wordcraft_ui_egui::writer_view::SelectionCommand;
+use wordcraft_ui_egui::writer_view::{SelectionCommand, WriterCursor};
 
 #[derive(Default)]
 pub(super) struct Writer {
     owner: String,
     document: u64,
     revision: u64,
-    selection: Selection,
+    cursor: WriterCursor,
 }
 
 impl Writer {
@@ -26,13 +26,13 @@ impl Writer {
     }
 
     pub(super) fn point(&self) -> Pos {
-        self.selection.focus.clone()
+        self.cursor.selection.focus.clone()
     }
 
     fn reset(&mut self, s: &Session) {
         self.document = s.document_id();
         self.revision = s.rev();
-        self.selection = Selection::caret(s.doc.end_of(StoryRef::Body));
+        self.cursor = WriterCursor::caret(s.doc.end_of(StoryRef::Body));
     }
 
     pub(super) fn apply(&mut self, s: &mut Session, request: &Value) -> Result<Value, &'static str> {
@@ -59,7 +59,7 @@ impl Writer {
             }
         }
         if matches!(action, "begin" | "check") {
-            return Ok(json!({"revision":s.rev().to_string(),"selected":!self.selection.is_collapsed()}));
+            return Ok(json!({"revision":s.rev().to_string(),"selected":!self.cursor.selection.is_collapsed()}));
         }
 
         let args = &request["args"];
@@ -70,17 +70,17 @@ impl Writer {
         } else {
             self.in_view(s, action, |s| run(s, action, args))?
         };
-        Ok(json!({"revision":s.rev().to_string(),"selected":!self.selection.is_collapsed(),"data":data,"refreshed":changed}))
+        Ok(json!({"revision":s.rev().to_string(),"selected":!self.cursor.selection.is_collapsed(),"data":data,"refreshed":changed}))
     }
 
     // Exchange views for each command, including each member of an MCP batch.
     // A keypress or layout pass must never observe the agent's active view.
     fn in_view<T, E>(&mut self, s: &mut Session, action: &str, f: impl FnOnce(&mut Session) -> Result<T, E>) -> Result<T, E> {
-        let view = wordcraft_ui_egui::writer_view::WriterView::enter(s, &self.selection);
+        let view = wordcraft_ui_egui::writer_view::WriterView::enter(s, &self.cursor);
         let result = f(s);
         let after = view.restore(s, action);
         if result.is_ok() {
-            self.selection = after;
+            self.cursor = after;
             self.revision = s.rev();
         }
         result
@@ -180,13 +180,22 @@ impl LinkedDocument<'_> {
         // The browser link grants access to the document body only.
         let in_body = |v: &Value| wordcraft_engine::cmd::parse_pos(v).is_some_and(|pos| pos.story == StoryRef::Body);
         match id {
-            "caret.set" if params.get("pos").is_some_and(|pos| !in_body(pos)) => return Err("Select a position in the document body.".into()),
-            "select.range" if !in_body(&params["anchor"]) || !in_body(&params["focus"]) => return Err("Select a range in the document body.".into()),
-            "caret.set" => params["story"] = json!("body"),
+            "caret.set" | "select.line" if params.get("pos").is_some_and(|pos| !in_body(pos)) => {
+                return Err("Select a position in the document body.".into());
+            }
+            "select.range" | "select.column"
+                if params.get("anchor").is_some_and(|v| !in_body(v)) || params.get("focus").is_some_and(|v| !in_body(v)) =>
+            {
+                return Err("Select a range in the document body.".into());
+            }
+            "select.dragUnit" if ["start", "end", "pos"].iter().any(|&k| !in_body(&params[k])) => {
+                return Err("Select text in the document body.".into());
+            }
+            "caret.set" | "select.column" => params["story"] = json!("body"),
             _ => {}
         }
         SelectionCommand::validate(self.s, id, &params)?;
-        let selected = !self.writer.selection.is_collapsed();
+        let selected = !self.writer.cursor.selection.is_collapsed();
         if id.starts_with("format.") && id != "format.state" && !selected {
             return Err("Select the text to format on the agent cursor first.".into());
         }
@@ -251,7 +260,7 @@ impl Backend for LinkedDocument<'_> {
                 if pos.story != StoryRef::Body || self.s.doc.clamp(&pos) != pos {
                     return Err("Click in the document body.".into());
                 }
-                self.writer.selection = Selection::caret(pos);
+                self.writer.cursor = WriterCursor::caret(pos);
                 Ok(json!({"moved":true}))
             }
             "ui.key" => {

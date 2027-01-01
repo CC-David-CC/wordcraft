@@ -287,6 +287,9 @@ fn paragraph_commands_share_the_agent_position_and_preserve_the_human_selection(
         ("caret.set", json!({"pos":Pos::body(1, 0)})),
         ("select.range", json!({"anchor":Pos::body(1, 0),"focus":Pos::body(1, 4)})),
         ("select.text", json!({"text":"Same","occurrence":2})),
+        ("select.line", json!({"pos":Pos::body(1,0)})),
+        ("select.dragUnit", json!({"unit":"word","start":Pos::body(1,0),"end":Pos::body(1,4),"pos":Pos::body(1,0)})),
+        ("select.column", json!({"anchor":Pos::body(1,0),"focus":Pos::body(1,4)})),
     ] {
         let (mut w, mut s) = start("Same\nSame\nBody");
         let human = s.sel.clone();
@@ -309,4 +312,49 @@ fn paragraph_commands_share_the_agent_position_and_preserve_the_human_selection(
         assert_eq!(w.point(), point);
         assert_eq!(s.sel, human);
     }
+}
+
+#[test]
+fn body_only_selections_reject_bad_positions_before_formatting() {
+    let (mut w, mut s) = start("Same\nSame\nBody");
+    let human = s.sel.clone();
+    let start = Pos::body(1, 0);
+    let end = Pos::body(1, 4);
+    let stale = Pos::body(99, 0);
+    let foreign = json!({"story":{"part":1},"path":[0],"off":0});
+    for (id, params) in [
+        ("caret.set", json!({"pos":{"block":0,"off":-1}})),
+        ("caret.set", json!({"pos":{"story":"body","path":[0],"off":0,"block":1}})),
+        ("select.line", json!({"pos":stale})),
+        ("select.line", json!({"pos":foreign})),
+        ("select.dragUnit", json!({"unit":"word","start":start,"end":end,"pos":stale})),
+        ("select.dragUnit", json!({"unit":"word","start":foreign,"end":end,"pos":start})),
+        ("select.column", json!({"anchor":start,"focus":stale})),
+        ("select.column", json!({"anchor":start,"focus":foreign})),
+        ("select.column", json!({"anchor":start})),
+    ] {
+        let point = w.point();
+        let rev = s.rev();
+        let batch =
+            call(&mut w, &mut s, "batch", json!({"commands":[{"command":id,"params":params},{"command":"para.style","params":{"style":"Title"}}]}));
+        assert_eq!(batch["data"]["isError"], true, "{id}: {batch}");
+        assert_eq!(s.rev(), rev);
+        assert_eq!(s.sel, human);
+        assert_eq!(w.point(), point);
+    }
+}
+
+#[test]
+fn a_column_keeps_only_the_selected_text_from_each_row() {
+    let (mut w, mut s) = start("North\nNorth\nBody");
+    let user = s.sel.clone();
+    let params = json!({"anchor":Pos::body(0,1),"focus":Pos::body(1,3)});
+    let result = call(&mut w, &mut s, "execute", json!({"command":"select.column","params":params}));
+    assert_eq!(result["data"]["isError"], false, "{result}");
+    assert_eq!(send(&mut w, &mut s, "read-selection", json!({})).unwrap()["data"]["text"], "or\nor");
+    assert_eq!(s.sel, user);
+    assert!(s.column_segments().is_none());
+    let caret = call(&mut w, &mut s, "execute", json!({"command":"caret.set","params":{"pos":Pos::body(1,1)}}));
+    assert_eq!(caret["selected"], false);
+    assert_eq!(s.sel, user);
 }
