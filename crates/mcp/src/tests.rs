@@ -36,6 +36,28 @@ fn lifecycle_and_tools() {
 }
 
 #[test]
+fn mixed_position_fields_must_identify_one_place() {
+    let mut s = Headless::default();
+    s.answer("edit.pasteText", json!({"text":"Same\nSame\nFinal"})).unwrap();
+    let original = s.session.sel.clone();
+    for pos in [
+        json!({"block":4_294_967_296_u64,"off":0}),
+        json!({"story":"body","path":[999],"block":0}),
+        json!({"story":"body","path":[-1],"block":0,"off":0}),
+        json!({"story":"missing","block":0,"off":0}),
+        json!({"story":"body","path":[0],"off":0,"block":1}),
+        json!({"path":[1],"block":0,"off":0}),
+    ] {
+        assert!(s.answer("caret.set", json!({"pos":pos})).is_err(), "accepted {pos}");
+        assert_eq!(original, s.session.sel);
+    }
+    for pos in [json!({"block":1}), json!({"story":"body","block":1}), json!({"story":"body","path":[1],"off":0,"block":1})] {
+        s.answer("caret.set", json!({"pos":pos})).unwrap();
+        assert_eq!(s.session.sel.focus, wordcraft_doc::Pos::body(1, 0));
+    }
+}
+
+#[test]
 fn malformed_or_stale_selection_arguments_leave_the_caret_alone() {
     let mut s = Headless::default();
     s.answer("edit.pasteText", json!({"text":"North\nCafé"})).unwrap();

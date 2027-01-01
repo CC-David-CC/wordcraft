@@ -128,10 +128,19 @@ pub const fn non_mac(k: &'static str) -> &'static str {
 
 /// Parse a position from JSON (`{"story":"body","path":[0],"off":3}` or `{"block":0,"off":3}`).
 pub fn parse_pos(v: &Value) -> Option<Pos> {
-    if let Ok(p) = serde_json::from_value::<Pos>(v.clone()) {
-        return Some(p);
+    let Some(index) = v.get("block") else {
+        return serde_json::from_value(v.clone()).ok();
+    };
+    // A document path stores 32-bit indices, even on a 64-bit host.
+    let block = usize::try_from(u32::try_from(index.as_u64()?).ok()?).ok()?;
+    // A malformed or conflicting full address must not fall back to a body paragraph.
+    if v.get("path").is_some() {
+        let pos = serde_json::from_value::<Pos>(v.clone()).ok()?;
+        return (pos == Pos::body(block, pos.off)).then_some(pos);
     }
-    let block = usize::try_from(v.get("block")?.as_u64()?).ok()?;
+    if v.get("story").is_some_and(|story| story != "body") {
+        return None;
+    }
     // Only a missing offset means the start of the paragraph.
     let off = match v.get("off") {
         Some(n) => usize::try_from(n.as_u64()?).ok()?,
