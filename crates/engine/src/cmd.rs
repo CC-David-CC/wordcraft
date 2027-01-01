@@ -136,6 +136,19 @@ pub fn parse_pos(v: &Value) -> Option<Pos> {
     Some(Pos::body(block, off))
 }
 
+/// Reject an explicit automation position that would clamp to a different location.
+/// Use the addressed document, including for a non-active tab. The normal command
+/// still resolves coordinates and text searches.
+pub fn validate_selection_target(s: &Session, id: &str, params: &Value) -> Result<(), &'static str> {
+    let valid = |v: &Value| parse_pos(v).is_some_and(|pos| s.doc.clamp(&pos) == pos);
+    let ok = match id {
+        "caret.set" => params.get("pos").is_none_or(valid),
+        "select.range" => valid(&params["anchor"]) && valid(&params["focus"]),
+        _ => true,
+    };
+    if ok { Ok(()) } else { Err("Position outside the document. Inspect the document and reselect the text.") }
+}
+
 pub fn pos_json(p: &Pos) -> Value {
     serde_json::to_value(p).unwrap_or(Value::Null)
 }

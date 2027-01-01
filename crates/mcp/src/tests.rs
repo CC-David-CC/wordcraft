@@ -36,6 +36,72 @@ fn lifecycle_and_tools() {
 }
 
 #[test]
+fn invalid_positions_leave_the_headless_writer_on_the_selected_paragraph() {
+    let mut s = Headless::default();
+    s.answer("edit.pasteText", json!({"text":"Same\nSame\nBody"})).unwrap();
+    let target = json!({"story":"body","path":[1],"off":0});
+    let stale = json!({"story":"body","path":[999],"off":0});
+    s.answer("caret.set", json!({"pos":target})).unwrap();
+    let original = s.session.sel.clone();
+    for (command, params) in [
+        ("caret.set", json!({"pos":stale})),
+        ("select.range", json!({"anchor":target,"focus":stale})),
+        ("select.range", json!({"anchor":stale,"focus":target})),
+    ] {
+        for method in ["engine.execute", "command", command] {
+            let args = if method == command { params.clone() } else { json!({"command":command,"params":params}) };
+            assert!(s.answer(method, args).is_err());
+            assert_eq!(s.session.sel, original);
+        }
+    }
+    s.answer("para.style", json!({"style":"Title"})).unwrap();
+    let doc = s.answer("document.inspect", json!({})).unwrap();
+    let blocks = &doc["blocks"];
+    assert_eq!(blocks[1]["style"], "Title");
+    assert_ne!(blocks[0]["style"], "Title");
+    assert_ne!(blocks[2]["style"], "Title");
+}
+
+/// An out-of-bounds position in a default batch must stop the edit. The addressed
+/// document can differ from the front one. This case uses only the public tools.
+#[test]
+fn invalid_position_stops_a_formatting_batch_in_a_background_document() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    let first = tool(&mut s, "new_document", json!({}))["id"].as_u64().unwrap();
+    tool(&mut s, "type_text", json!({"text": "Same\nSame\nBody", "paragraphs": true}));
+    let second = tool(&mut s, "new_document", json!({}))["id"].as_u64().unwrap();
+    assert_ne!(first, second);
+    tool(&mut s, "type_text", json!({"text": "Front"}));
+    let target = json!({"story":"body","path":[1],"off":0});
+    tool(&mut s, "execute", json!({"doc":first,"command":"caret.set","params":{"pos":target}}));
+    let reply = call(
+        &mut s,
+        15,
+        "tools/call",
+        json!({"name":"batch","arguments":{"doc":first,"commands":[
+            {"command":"caret.set","params":{"pos":{"story":"body","path":[999],"off":0}}},
+            {"command":"para.style","params":{"style":"Title"}}
+        ]}}),
+    );
+    let doc = tool(&mut s, "inspect_document", json!({"doc":first}));
+    let blocks = doc["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[2]["text"], "Body");
+    assert_eq!(tool(&mut s, "get_text", json!({}))["text"].as_str().unwrap().trim(), "Front");
+    let styles: Vec<_> = blocks.iter().map(|b| b["style"].as_str().unwrap_or("")).collect();
+    assert!(!styles.contains(&"Title"), "batch error = {}, styles = {styles:?}", reply["result"]["isError"]);
+    assert_eq!(reply["result"]["isError"], true);
+    let result: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result.as_array().unwrap().len(), 1);
+    assert_eq!(result[0]["ok"], false);
+    tool(&mut s, "execute", json!({"doc":first,"command":"para.style","params":{"style":"Title"}}));
+    let after = tool(&mut s, "inspect_document", json!({"doc":first}));
+    assert_ne!(after["blocks"][0]["style"], "Title");
+    assert_eq!(after["blocks"][1]["style"], "Title");
+    assert_ne!(after["blocks"][2]["style"], "Title");
+}
+
+#[test]
 fn agent_writes_a_formatted_document() {
     let mut s = Server::new(Box::new(Headless::default()));
     tool(&mut s, "new_document", json!({}));

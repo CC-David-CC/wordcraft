@@ -83,6 +83,7 @@ fn answer_on(session: &mut Session, method: &str, params: Value) -> Result<Value
         "engine.execute" | "command" => {
             let id = params.get("command").and_then(Value::as_str).ok_or("missing `command`")?.to_string();
             let p = params.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+            wordcraft_engine::cmd::validate_selection_target(session, &id, &p)?;
             session.run(&id, &p).map_err(|e| e.to_string())
         }
         "engine.commands" => Ok(session.registry.describe()),
@@ -99,7 +100,10 @@ fn answer_on(session: &mut Session, method: &str, params: Value) -> Result<Value
             Ok(json!({"png": wordcraft_engine::cmd::insert::base64_encode(&png), "width": img.width, "height": img.height, "pages": l.pages.len()}))
         }
         m if m.starts_with("ui.") => Err(format!("`{m}` {NEEDS_APP}")),
-        other => session.run(other, &params).map_err(|e| e.to_string()),
+        other => {
+            wordcraft_engine::cmd::validate_selection_target(session, other, &params)?;
+            session.run(other, &params).map_err(|e| e.to_string())
+        }
     }
 }
 
