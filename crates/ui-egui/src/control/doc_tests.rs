@@ -43,6 +43,34 @@ fn two_documents(a: &mut WordApp) -> (u64, u64) {
     (first, second)
 }
 
+#[test]
+fn explicit_positions_are_checked_in_the_addressed_window_document() {
+    let mut a = app();
+    let (first, second) = two_documents(&mut a);
+    let previous = a.session.sel.clone();
+    let end = json!({"story":"body","path":[0],"off":6});
+    let invalid = json!({"block":999,"off":0});
+
+    // "Second" has six characters. "First" only has five.
+    for method in ["engine.execute", "command"] {
+        let reply = send(&mut a, method, json!({"doc":first,"command":"caret.set","params":{"pos":end}}));
+        assert_eq!(reply["ok"], false, "{reply}");
+        let reply = send(&mut a, method, json!({"doc":second,"command":"select.range","params":{"anchor":end, "focus":invalid}}));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(a.session.sel, previous);
+    }
+    let reply = send(&mut a, "caret.set", json!({"pos":invalid}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(a.session.sel, previous);
+    assert_eq!(a.session.document_id(), second);
+    let reply = send(&mut a, "engine.execute", json!({"doc":first,"command":"text.insert","params":{"text":"!"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let first_doc = send(&mut a, "document.inspect", json!({"doc":first}));
+    assert_eq!(first_doc["result"]["blocks"][0]["text"], "First!");
+    assert_eq!(body(&a).trim(), "Second");
+    assert_eq!(send(&mut a, "caret.set", json!({"pos":end}))["ok"], true);
+}
+
 /// W1: `doc` sends a command, an inspection or a render to a document in the background; the
 /// window's document stays active and unchanged, and an id that names no open document is an
 /// error.

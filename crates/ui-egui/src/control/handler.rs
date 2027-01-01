@@ -7,7 +7,7 @@ use craft::automation::synthetic::input_method;
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
 use craft::ui::runtime::windows::{WindowAction, WindowHost, windowless_root};
 use serde_json::{Value, json};
-use wordcraft_engine::{CmdResult, Session};
+use wordcraft_engine::{CmdError, CmdResult, Session};
 
 use super::screenshots::render_png;
 use crate::{WordApp, documents::Parked};
@@ -254,6 +254,7 @@ fn handle_in(app: &mut WordApp, doc: u64, method: &str, p: &Value) -> Reply {
 
 /// Apply the same draft identity rules when the addressed document isn't on screen.
 fn run_parked_command(session: &mut Session, parked: Option<&mut Parked>, command: &str, params: &Value) -> CmdResult {
+    wordcraft_engine::cmd::validate_selection_target(session, command, params).map_err(|why| CmdError::Params(why.into()))?;
     let Some(parked) = parked else { return session.run(command, params) };
     if command == "review.resolveComment"
         && let Ok(target) = wordcraft_engine::cmd::review::resolve_comment_target(session, params)
@@ -381,6 +382,20 @@ fn clipboard(ctx: &egui::Context, p: &Value) -> Reply {
     }
 }
 
+/// Both an explicit engine request and a bare command id address the current document.
+fn run_active_command(app: &mut WordApp, command: &str, params: Value) -> Reply {
+    if let Some(e) = close_refused(app, command, &params) {
+        return err(e);
+    }
+    if let Err(e) = wordcraft_engine::cmd::validate_selection_target(&app.session, command, &params) {
+        return err(e);
+    }
+    match app.execute(command, params) {
+        Ok(v) => ok(v),
+        Err(e) => err(e),
+    }
+}
+
 fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     let p = &req.params;
     if DOC_METHODS.contains(&req.method.as_str()) {
@@ -398,13 +413,7 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) 
         "engine.execute" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-            if let Some(e) = close_refused(app, id, &params) {
-                return err(e);
-            }
-            match app.execute(id, params) {
-                Ok(v) => ok(v),
-                Err(e) => err(e),
-            }
+            run_active_command(app, id, params)
         }
         "engine.commands" => {
             let reg = app.session.registry.clone();
@@ -497,15 +506,6 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest) 
             app.quit_requested = true;
             ok(json!({}))
         }
-        other => {
-            // Anything else: a command id.
-            if let Some(e) = close_refused(app, other, p) {
-                return err(e);
-            }
-            match app.execute(other, p.clone()) {
-                Ok(v) => ok(v),
-                Err(e) => err(e),
-            }
-        }
+        other => run_active_command(app, other, p.clone()),
     }
 }
