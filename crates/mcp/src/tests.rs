@@ -36,6 +36,31 @@ fn lifecycle_and_tools() {
 }
 
 #[test]
+fn malformed_or_stale_selection_arguments_leave_the_caret_alone() {
+    let mut s = Headless::default();
+    s.answer("edit.pasteText", json!({"text":"North\nCafé"})).unwrap();
+    let valid = json!({"block":1});
+    s.answer("caret.set", json!({"pos":valid})).unwrap();
+    let start = s.session.sel.clone();
+    let stale = json!({"block":99,"off":0});
+    for (id, params) in [
+        ("caret.set", json!({"pos":{"block":0,"off":-1}})),
+        ("caret.set", json!({"pos":{"block":0,"off":"2"}})),
+        ("caret.set", json!({"pos":{"block":0,"off":1.5}})),
+        ("caret.set", json!({"pos":{"block":1,"off":4}})),
+        ("select.range", json!({"anchor":valid,"focus":{"block":0,"off":-1}})),
+        ("select.line", json!({"pos":stale})),
+        ("select.dragUnit", json!({"unit":"word","start":valid,"end":stale,"pos":valid})),
+        ("select.column", json!({"anchor":stale,"focus":valid})),
+    ] {
+        assert!(s.answer(id, params.clone()).is_err(), "{id} accepted {params}");
+        assert_eq!(start, s.session.sel);
+    }
+    s.answer("caret.set", json!({"pos":{"block":1,"off":5}})).unwrap();
+    assert_eq!(s.session.sel.focus.off, 5);
+}
+
+#[test]
 fn invalid_positions_leave_the_headless_writer_on_the_selected_paragraph() {
     let mut s = Headless::default();
     s.answer("edit.pasteText", json!({"text":"Same\nSame\nBody"})).unwrap();

@@ -131,8 +131,12 @@ pub fn parse_pos(v: &Value) -> Option<Pos> {
     if let Ok(p) = serde_json::from_value::<Pos>(v.clone()) {
         return Some(p);
     }
-    let block = v.get("block")?.as_u64()? as usize;
-    let off = v.get("off").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let block = usize::try_from(v.get("block")?.as_u64()?).ok()?;
+    // Only a missing offset means the start of the paragraph.
+    let off = match v.get("off") {
+        Some(n) => usize::try_from(n.as_u64()?).ok()?,
+        None => 0,
+    };
     Some(Pos::body(block, off))
 }
 
@@ -142,8 +146,10 @@ pub fn parse_pos(v: &Value) -> Option<Pos> {
 pub fn validate_selection_target(s: &Session, id: &str, params: &Value) -> Result<(), &'static str> {
     let valid = |v: &Value| parse_pos(v).is_some_and(|pos| s.doc.clamp(&pos) == pos);
     let ok = match id {
-        "caret.set" => params.get("pos").is_none_or(valid),
-        "select.range" => valid(&params["anchor"]) && valid(&params["focus"]),
+        "caret.set" | "select.line" => params.get("pos").is_none_or(valid),
+        "select.column" if params.get("anchor").is_none() && params.get("focus").is_none() => true,
+        "select.range" | "select.column" => valid(&params["anchor"]) && valid(&params["focus"]),
+        "select.dragUnit" => valid(&params["start"]) && valid(&params["end"]) && valid(&params["pos"]),
         _ => true,
     };
     if ok { Ok(()) } else { Err("Position outside the document. Inspect the document and reselect the text.") }
