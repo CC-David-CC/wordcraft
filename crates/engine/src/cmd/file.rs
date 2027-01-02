@@ -230,8 +230,12 @@ fn new(s: &mut Session, v: &Value) -> CmdResult {
         "report" => crate::sample::report(),
         _ => s.normal_document(),
     };
-    s.add_document(doc);
-    sel_result(s)
+    // MCP needs the identity from this transaction. A native window can gain
+    // focus before a second request for the active document reaches the UI.
+    let id = s.add_document(doc);
+    let mut reply = sel_result(s)?;
+    reply["id"] = json!(id);
+    Ok(reply)
 }
 
 /// Open a document, using the saved proofing default only for plain text and Markdown. A file

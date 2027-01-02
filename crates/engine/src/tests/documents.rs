@@ -244,6 +244,22 @@ fn read_aloud_belongs_to_its_document() {
     assert_eq!(s.read_aloud.document, Some(b));
 }
 
+#[test]
+fn new_returns_the_created_id_even_if_focus_moves_before_the_next_call() {
+    let mut s = s();
+    let original = s.document_id();
+    let reply = run(&mut s, "file.new", json!({"template":"blank"}));
+    let created = s.document_id();
+    assert_ne!(original, created);
+    assert!(reply["anchor"].is_object() && reply["focus"].is_object());
+    run(&mut s, "view.switchWindows", json!({"id":original}));
+    assert_eq!(s.document_id(), original);
+    assert_eq!(reply["id"], created);
+    let next = run(&mut s, "file.new", json!({"template":"letter"}));
+    assert_eq!(next["id"], s.document_id());
+    assert_ne!(reply["id"], next["id"]);
+}
+
 /// Tests that `view.switchWindows` lists open documents, activates by document ID, and requests switching by window ID.
 #[test]
 fn switch_windows_lists_and_activates() {
