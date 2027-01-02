@@ -100,7 +100,7 @@ pub(crate) struct PersonalListing {
 /// template listing and the New page's search text.
 #[derive(Default)]
 pub(crate) struct BackstageState {
-    /// Ask for the first template's keyboard focus once, on the initial Home page only.
+    /// At launch focus the first template, or New when the narrow layout shows only navigation.
     pub(crate) focus_on_launch: bool,
     /// Why the last attempt to open a recent document failed.
     pub(crate) open_error: Option<String>,
@@ -197,6 +197,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
     let page_band = (band - craft::ui::contract::pad_of(&craft::ui::runtime::env::Env::of(ui).tokens, Pad::Page)).max(0.0);
     let choice = MenuChoice::default();
     let current = app.ui.backstage_page.clone();
+    let focus = !craft::ui::runtime::measure::active(&ctx) && std::mem::take(&mut app.backstage_state.focus_on_launch) && current == "home";
     if compact {
         // A narrow File view shows one page at a time so the navigation cannot cover its contents.
         let _ = Stack::new().fill().pad(Pad::Page).gap(Gap::Stack).show(ui, |ui, _| {
@@ -205,7 +206,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
                 let _ = Button::command(BackstagePageCommand::Back).show(ui);
                 let _ = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
                     let _ = inspect::record(ui, egui::Id::unique("wordcraft-backstage-pages"), |ui| {
-                        page_rows(ui, &PAGES[1..], &current, has_document);
+                        if focus {
+                            craft::ui::runtime::focus::request_first_in(&ctx, || page_rows(ui, &PAGES[1..], &current, has_document));
+                        } else {
+                            page_rows(ui, &PAGES[1..], &current, has_document);
+                        }
                     });
                     footer_links(ui, &choice);
                 });
@@ -218,7 +223,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
         // The row starts at the reading start, so the side menu is at the right in a mirrored interface.
         let _ = Row::new().fill().show(ui, |ui, _| {
             side_menu(ui, band, &current, has_document, &choice);
-            show_page(ui, app, &current, Pad::Page, page_band);
+            if focus {
+                craft::ui::runtime::focus::request_first_in(&ctx, || show_page(ui, app, &current, Pad::Page, page_band));
+            } else {
+                show_page(ui, app, &current, Pad::Page, page_band);
+            }
         });
     }
     if choice.about.get() {

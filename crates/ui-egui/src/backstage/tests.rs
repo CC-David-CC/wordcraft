@@ -31,6 +31,18 @@ fn file_page(mut a: WordApp, page: &str) -> egui_kittest::Harness<'static, WordA
 }
 
 #[test]
+fn compact_launch_focuses_new_and_enter_reaches_the_templates() {
+    let mut app = new_app();
+    assert!(app.start_screen());
+    let mut h = harness(app, egui::vec2(411.0, 432.0));
+    assert!(h.get_by_label("New").is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.backstage_page, "new");
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Blank document");
+}
+
+#[test]
 fn compact_file_shows_navigation_or_the_selected_page() {
     let mut app = new_app();
     app.run("ui.backstage", json!({"value": true, "page": "home"})).unwrap();
