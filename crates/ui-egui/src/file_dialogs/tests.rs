@@ -759,6 +759,47 @@ fn word_radio_export_requires_confirmation_for_the_picked_document() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The host receives a separate copy and keeps the editable document and its save metadata.
+#[test]
+fn hosted_radio_export_delivers_a_locked_copy_after_confirmation() {
+    use wordcraft_doc::{StoryRef, control::RadioState};
+
+    let files = Arc::new(ScriptedFiles::new().in_browser().hosted().saving_suggested());
+    let mut a = app_over(&files, wordcraft_doc::Document::new());
+    a.run("developer.checkBox", json!({"title": "Direction"})).unwrap();
+    let start = a.session.doc.control_ranges(StoryRef::Body)[0].start.clone();
+    a.session.doc.control_mut(&start).unwrap().radio = Some(RadioState { form: 1, group: "Direction".into(), default_selected: false });
+    a.session.path = Some("directions.odt".into());
+    let before = a.session.doc.clone();
+    let expected = (a.session.document_id(), a.session.rev());
+    let service = files.clone();
+    a.services.host_save = Some(Box::new(move |name, bytes, save_as, context| {
+        assert_eq!(context.operation, "file.exportCopy");
+        assert!(!save_as && !context.document_save);
+        assert_eq!((context.document, context.revision), expected);
+        Ok(craft::host::Files::save(service.as_ref(), PickRequest::save("copy").file_name(name.to_owned()), bytes.to_vec()))
+    }));
+
+    a.export_dialog("docx");
+    assert!(files.requests().is_empty());
+    let dialog = a.dialog_host.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("exportRadioChoices")).unwrap().id;
+    let ctx = egui::Context::default();
+    assert!(a.dialog_host.confirm_by_id(&ctx, dialog));
+    crate::dialogs::host::settle(&mut a, &ctx);
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1);
+    let name = requests[0].file_name.as_deref().unwrap();
+    let bytes = files.file(std::path::Path::new(name)).unwrap();
+    let back = wordcraft_engine::io::open_bytes(name, &bytes).unwrap();
+    let controls = back.control_ranges(StoryRef::Body);
+    assert_eq!(controls.len(), 1);
+    assert!(!controls[0].control.lock.can_edit());
+    a.settle_saves();
+    assert!(a.session.dirty);
+    assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("directions.odt")));
+    assert_eq!(a.session.doc, before);
+}
+
 /// Word XML chosen as the export type wins over a Word 2003 XML file already at that path,
 /// whose format a save by path alone would keep.
 #[test]

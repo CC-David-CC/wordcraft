@@ -547,6 +547,13 @@ impl WordApp {
                         return Err(self.fail_export(format!("{path} already exists; choose another name")));
                     }
                 }
+                // Choosing a filename alone does not authorize replacing editable radio groups with locked text.
+                let suffix = std::path::Path::new(&path).extension().and_then(|ext| ext.to_str()).unwrap_or("");
+                if wordcraft_engine::io::is_word_package(&suffix.to_ascii_lowercase()) && self.session.doc.has_radio_controls() {
+                    self.clear_export_error();
+                    crate::dialogs::prompts::open_radio_export(self, path);
+                    return Ok(json!({"pending": "exportRadioChoices"}));
+                }
                 let params = export_copy_params(&ext, path.clone());
                 let r = self.run("file.exportCopy", params);
                 match &r {
@@ -658,7 +665,7 @@ impl WordApp {
             self.fail_export(tl!("The document changed. Choose Export again to confirm the current document.").to_string());
             return;
         }
-        match self.run("file.saveAs", json!({"path": path, "copy": true, "flattenRadioControls": true})) {
+        match self.run("file.exportCopy", json!({"path": path, "copy": true, "flattenRadioControls": true})) {
             Ok(result) => {
                 self.clear_export_error();
                 if let Some(warning) = result.get("warning").and_then(Value::as_str) {

@@ -74,7 +74,7 @@ impl WordApp {
             crate::dialogs_smart_art::close_typing_run(self);
         }
         // A refused Word conversion must also leave a pending edit in the comment pane untouched.
-        if matches!(id, "file.save" | "file.saveAs") && self.session.doc.has_radio_controls() {
+        if matches!(id, "file.save" | "file.saveAs" | "file.exportCopy") && self.session.doc.has_radio_controls() {
             let target = params.get("path").and_then(Value::as_str).map(str::to_owned).or_else(|| {
                 if self.browser_saves() {
                     Some(self.web_save_name(id))

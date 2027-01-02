@@ -108,7 +108,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"password": string (Word packages and OpenDocument text files (.odt, .ott) are saved encrypted with it; a save in another format is refused, a `copy` is not) | null or "" (saved unencrypted)}"#)
             .pure(),
         CommandSpec::new("file.exportCopy", "Export Copy", "File › Export", export_copy)
-            .params(r#"{"path": string, "format"?: "wordml2003" | "flatopc"}"#)
+            .params(r#"{"path": string, "format"?: "wordml2003" | "flatopc", "copy"?: true, "flattenRadioControls"?: true (both flags required for locked radio labels in a separate Word copy)}"#)
             .pure(),
         CommandSpec::new("file.exportPdf", "Export PDF", "File › Export", |s, v| {
             // No path (the command search, say): the app asks where to save, as File › Export
@@ -443,13 +443,7 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
         }
     };
     check_strict_output(p::bool(v, "strict").unwrap_or(false), &path.to_string_lossy())?;
-    let radio_warning = radio_export_warning(&s.doc, &path.to_string_lossy(), v).map_err(CmdError::Params)?;
-    if radio_warning.is_some() {
-        crate::file_access::check_write(&path.to_string_lossy()).map_err(CmdError::Params)?;
-        if p::bool(v, "ifUnchanged") == Some(true) || s.path.as_deref().is_some_and(|open| radio_copy_is_open_file(open, &path)) {
-            return Err(CmdError::Params("Export the radio choices to a separate file.".into()));
-        }
-    }
+    let radio_warning = check_radio_copy(s, &path, v)?;
     // AutoSave (`ifUnchanged`) never writes over the document's own file once another program has
     // changed it since the document was read from it or last saved to it: that program's changes
     // would be lost without a word (#7069). Checked again just before the new bytes replace the
@@ -617,17 +611,34 @@ fn save_as(s: &mut Session, v: &Value) -> CmdResult {
     save(s, v)
 }
 
+/// Both native write paths check the requested conversion before writing any bytes.
+fn check_radio_copy(s: &Session, path: &std::path::Path, v: &Value) -> Result<Option<&'static str>, CmdError> {
+    let radio_warning = radio_export_warning(&s.doc, &path.to_string_lossy(), v).map_err(CmdError::Params)?;
+    if radio_warning.is_some() {
+        crate::file_access::check_write(&path.to_string_lossy()).map_err(CmdError::Params)?;
+        if p::bool(v, "ifUnchanged") == Some(true) || s.path.as_deref().is_some_and(|open| radio_copy_is_open_file(open, path)) {
+            return Err(CmdError::Params("Export the radio choices to a separate file.".into()));
+        }
+    }
+    Ok(radio_warning)
+}
+
 fn export_copy(s: &mut Session, v: &Value) -> CmdResult {
     let path = p::req_str(v, "path")?;
     let destination = std::path::Path::new(path);
     if s.path.as_deref() == Some(destination) {
         return Err(CmdError::Params("Export requires a different destination from the open document".into()));
     }
+    let radio_warning = check_radio_copy(s, destination, v)?;
     let opts = export_options(s, v);
     let copy = super::insert::saved_copy(s);
     let password = s.password.as_ref().map(crate::io::Password::as_str);
     crate::io::save_path_with(destination, copy.as_ref().unwrap_or(&s.doc), password, &opts).map_err(CmdError::Failed)?;
-    Ok(json!({"path": path, "exported": true}))
+    let mut result = json!({"path": path, "exported": true});
+    if let Some(warning) = radio_warning {
+        result["warning"] = json!(warning);
+    }
+    Ok(result)
 }
 
 fn radio_copy_is_open_file(open: &std::path::Path, output: &std::path::Path) -> bool {

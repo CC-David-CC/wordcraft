@@ -21207,6 +21207,41 @@ fn rtf_save_of_radio_groups_is_refused_and_keeps_the_odt() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn export_copy_checks_radio_loss_before_writing_and_reports_a_flattened_copy() {
+    let dir = scratch_dir("radio-export-copy");
+    let source = dir.join("directions.odt");
+    let output = dir.join("directions.docx");
+    let input = odt_radio_fixture();
+    std::fs::write(&source, &input).unwrap();
+    let mut s = Session::new(crate::io::open_path(&source).unwrap());
+    s.path = Some(source.clone());
+    s.dirty = true;
+    let before = s.doc.clone();
+
+    for params in [
+        json!({"path": output}),
+        json!({"path": output, "flattenRadioControls": true}),
+        json!({"path": output, "copy": true}),
+        json!({"path": dir.join("directions.rtf"), "copy": true, "flattenRadioControls": true}),
+    ] {
+        let err = s.run("file.exportCopy", &params).unwrap_err().to_string();
+        assert!(err.contains("Save as ODT"), "{err}");
+        assert!(!std::path::Path::new(params["path"].as_str().unwrap()).exists());
+    }
+    let result = run(&mut s, "file.exportCopy", json!({"path": output, "copy": true, "flattenRadioControls": true}));
+    assert_eq!(result["exported"], true);
+    assert!(result["warning"].as_str().unwrap().contains("locked labels"));
+    let copy = crate::io::open_path(&output).unwrap();
+    assert_eq!(copy.control_ranges(StoryRef::Body).iter().filter(|r| !r.control.lock.can_edit()).count(), 4);
+    assert_eq!(s.doc, before);
+    assert!(s.dirty);
+    assert_eq!(s.path.as_ref(), Some(&source));
+    assert_eq!(std::fs::read(&source).unwrap(), input);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn docx_radio_export_refuses_before_writing_and_warns_only_on_flattened_copy() {
     use wordcraft_doc::ControlKind;
 
