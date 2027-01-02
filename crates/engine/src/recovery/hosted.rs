@@ -145,6 +145,31 @@ mod tests {
     }
 
     #[test]
+    fn importing_the_same_name_keeps_the_saved_document_separate() {
+        let mut s = session();
+        let bytes = crate::io::save_bytes("Source.docx", &crate::sample::sample_document()).unwrap();
+        let data = crate::cmd::insert::base64_encode(&bytes);
+        let saved = s.run("file.open", &json!({"path":"Source.docx","data":data})).unwrap();
+        let first = s.document_id();
+        assert_eq!(saved["path"], "Source.docx");
+        assert_eq!(saved["id"], first);
+
+        let imported = s.run("file.open", &json!({"path":"Source.docx","data":data,"unsaved":true})).unwrap();
+        let second = s.document_id();
+        assert_ne!(first, second);
+        assert_eq!(imported["id"], second);
+        assert_eq!(imported.get("path"), Some(&Value::Null));
+        assert_eq!(imported["alreadyOpen"], false);
+        let docs = s.documents();
+        assert_eq!(docs.len(), 2);
+        let source = docs.iter().find(|d| d.id == first).unwrap();
+        assert_eq!(source.path.as_deref(), Some(std::path::Path::new("Source.docx")));
+        assert!(!source.dirty && !source.active);
+        let copy = docs.iter().find(|d| d.id == second).unwrap();
+        assert!(copy.active && copy.dirty && copy.path.is_none());
+    }
+
+    #[test]
     fn hosted_byte_import_is_unsaved_content_without_an_account_file_identity() {
         let source = crate::sample::sample_document();
         let bytes = crate::io::save_bytes("Import.docx", &source).unwrap();
