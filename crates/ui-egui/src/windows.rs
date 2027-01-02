@@ -618,6 +618,10 @@ impl WordApp {
         // A windowless root has no window: its entry is a document window like the others. With a
         // visible root (X11) the root window draws the root entry itself.
         let windowless = windowless_root(&ctx);
+        // The focus events in this pass describe the previous frame. Do not
+        // let a delayed startup notification undo a New or Open just handled.
+        // A real key or click still activates the window in draw_entry.
+        let raising = self.windows.list.active().filter(|&id| self.windows.list.get(id).is_some_and(|w| w.raise));
         if !windowless {
             let raise_root = self.windows.list.get_mut(root).is_some_and(|w| std::mem::take(&mut w.raise));
             if raise_root {
@@ -626,7 +630,7 @@ impl WordApp {
             self.draw_entry(ui, root.get());
             // The root window gaining OS focus makes its entry the active one, as a child's `focus_gained` does.
             let root_focused = WindowHost::of(&ctx).facts(ViewportId::ROOT).is_some_and(|facts| facts.focused);
-            if root_focused && !std::mem::replace(&mut self.windows.root_focused, root_focused) {
+            if root_focused && !self.windows.root_focused && raising.is_none_or(|id| id == root) {
                 self.windows.list.focus(root);
             }
             self.windows.root_focused = root_focused;
@@ -675,7 +679,7 @@ impl WordApp {
             if maximize && let Some(viewport) = self.windows.viewport_of(&ctx, id) {
                 WindowHost::of(&ctx).act(viewport, WindowAction::SetMaximized(true));
             }
-            if out.focus_gained {
+            if out.focus_gained && raising.is_none_or(|target| id == target) {
                 self.windows.list.focus(id);
             }
             if out.close_requested.is_some() {

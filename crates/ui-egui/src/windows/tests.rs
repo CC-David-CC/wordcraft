@@ -621,6 +621,45 @@ fn prompt(a: &WordApp) -> Option<String> {
     a.dialog_host.open_dialogs().into_iter().find_map(|d| d.key)
 }
 
+/// The OS can report that the previous window gained focus just as New is raising its
+/// replacement. An untargeted edit belongs in the new document until focus changes again.
+fn check_delayed_focus(mut rig: Rig) {
+    let mut a = app("Original");
+    rig.frames(&mut a, 2);
+    let first = a.session.document_id();
+    let old = a.active_viewport();
+    a.run("file.new", json!({})).unwrap();
+    let created = a.session.document_id();
+    assert_ne!(created, first);
+
+    rig.focus(old);
+    rig.frames(&mut a, 2);
+    assert_eq!(a.session.document_id(), created, "a delayed focus event displaced the new document");
+    let new = a.active_viewport();
+    assert_ne!(new, old);
+    a.run("text.insert", json!({"text": "New text"})).unwrap();
+
+    rig.focus(new);
+    rig.frames(&mut a, 2);
+    rig.focus(old);
+    rig.frames(&mut a, 2);
+    assert_eq!(a.session.document_id(), first, "a later focus change must still work");
+    assert_eq!(text(&a), "Original");
+    rig.focus(new);
+    rig.frames(&mut a, 2);
+    assert_eq!(text(&a), "New text");
+}
+
+#[test]
+fn delayed_root_focus_does_not_redirect_the_first_edit_after_new() {
+    check_delayed_focus(Rig::new());
+}
+
+#[test]
+fn delayed_child_focus_does_not_redirect_the_first_edit_after_new() {
+    check_delayed_focus(Rig::windowless());
+}
+
 /// New opens the document in a second native window, focused, with a fresh interface; the
 /// first keeps its document, its ribbon tab and its open dialog, and gets them back when it
 /// is focused again.
